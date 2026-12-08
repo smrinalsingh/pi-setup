@@ -1,6 +1,7 @@
 // Session entries / agent messages → Pi Remote transcript items (DESIGN.md §5.2, §8.5). No pi imports:
 // messages and entries are handled as plain JSON-shaped data.
 import { sentFile, type SentFile } from "./files.ts";
+import { IMAGES_NOT_RESENT, IMAGES_NOT_RESENT_ENTRY, WAITING_NOT_SENT, WAITING_NOT_SENT_ENTRY } from "./stop-pending.ts";
 import { agentNoteFields, subagentToolRunId } from "./subagent-links.ts";
 import type { ToolFilesProjection } from "./tool-files.ts";
 
@@ -172,6 +173,10 @@ export function toolResultFields(result: Any, isError?: boolean, ms?: number): T
  * (bashExecution) and custom messages (shown ones). Undefined for every other entry.
  */
 export function appendedEntryItem(e: Any, includeSubagentRuns = true): Item | undefined {
+	if (e?.type === "custom" && typeof e.data?.text === "string") {
+		if (e.customType === WAITING_NOT_SENT_ENTRY) return noteItem(e.id, tsOf(undefined, e), "info", WAITING_NOT_SENT, e.data.text);
+		if (e.customType === IMAGES_NOT_RESENT_ENTRY) return noteItem(e.id, tsOf(undefined, e), "info", IMAGES_NOT_RESENT, e.data.text);
+	}
 	if (e?.type === "custom_message") return e.display ? customNote(e.id, e, e, includeSubagentRuns) : undefined;
 	if (e?.type !== "message") return undefined;
 	if (e.message?.role === "bashExecution") return bashItem(e.id, e.message, e);
@@ -221,8 +226,9 @@ export function branchToSnapshot(entries: Any[], live?: ToolLookup, limit = SNAP
 					if (m.display) items.push(customNote(e.id, m, e, includeSubagentRuns));
 					break;
 			}
-		} else if (e?.type === "custom_message") {
-			if (e.display) items.push(customNote(e.id, e, e, includeSubagentRuns));
+		} else if (e?.type === "custom_message" || e?.type === "custom") {
+			const item = appendedEntryItem(e, includeSubagentRuns);
+			if (item) items.push(item);
 		} else if (e?.type === "compaction") {
 			items.push(noteItem(e.id, tsOf(undefined, e), "compaction", "Context compacted", String(e.summary ?? "")));
 		} else if (e?.type === "branch_summary") {

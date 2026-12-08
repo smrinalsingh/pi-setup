@@ -122,6 +122,13 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   and `/name` are handled by the agent. `/rc` itself and pi's interactive built-ins (`/model`, `/settings`,
   `/resume`, `/new`, `/tree`, …) only work in the terminal; the browser gets "only works in the terminal".
   Pairing, unpairing and auto-attach can therefore never be changed from the hub.
+- With Pi Remote add-on 0.12.0 or later, the panel shows waiting steers and follow-ups (up to 20, with
+  the full count). **Stop & send** stops the current reply and sends the waiting texts in order as one
+  regular user message with the retained images that line up with the queue. **Images not resent** is
+  a separate note, not part of the message. In the terminal, Esc does the same even when detached,
+  without changing your draft; Alt+Up instead takes the messages back for editing. Messages held
+  during compaction still use pi's usual behavior, and an input handled by another extension can
+  briefly appear in the waiting list.
 - A browser prompt or subagent answer sent to pi counts as an owner message for the [Shells](#shells) turn
   budget. A refused prompt, `/compact` or `/name` does not reset it.
 - In RPC sessions hosted by `pi-rc`, the daemon cancels dialogs because there is no terminal. The hub

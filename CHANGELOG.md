@@ -3,6 +3,22 @@
 Pi shows entries newer than the last-seen version after `pi update --extensions`.
 Bump `version` in package.json with every change you want announced.
 
+## [0.16.0] - 2026-12-08
+
+Pi Remote (with add-on 0.12.0):
+- **Waiting messages are visible.** A message sent while pi is busy shows at once as a faded bubble at the
+  end of the chat ("Steer · after the current tool" or "Queued · after this run"), including messages typed
+  in the terminal. When pi delivers it, the real message takes its place.
+- **Stop sends what is waiting.** Stopping a reply while messages wait (the panel's Stop, which now reads
+  "Stop & send", or Esc in the terminal, attached to Pi Remote or not) sends them straight away as one
+  message, in order, with their images, instead of dropping them into the terminal's input box or leaving
+  them stuck in a background session's queue. Your draft in the terminal stays as it was. Restart `pi-rc`
+  (`systemctl --user restart pi-rc`) for background sessions to get this.
+- **Costs show for proxy models.** `cliproxy` models now carry pi's list prices where pi knows the model
+  (Claude, GPT, Gemini …), so the cost under each reply, in the footer and in Pi Remote shows what the
+  tokens would cost at API prices, even though the proxy is subscription-backed. Models pi has no price for
+  still show $0.00, and replies from before this change keep their $0.00.
+
 ## [0.15.1] - 2026-12-05
 
 - **Fewer empty turns after background commands.** When a `shell_job` finishes while pi is busy and the

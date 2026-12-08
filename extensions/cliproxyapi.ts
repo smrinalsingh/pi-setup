@@ -122,7 +122,9 @@ function toModel(r: RemoteModel, baseUrl: string, known: Map<string, any>, meta:
 		baseUrl: url,
 		reasoning,
 		input,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, // subscription-backed
+		// List price from pi's catalog where it knows the model, so usage shows what the tokens would cost even
+		// though the proxy is subscription-backed (the API returns tokens, not money). Unknown models: 0.
+		cost: k?.cost ? { ...k.cost } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
 		maxTokens,
 	};

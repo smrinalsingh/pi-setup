@@ -1,4 +1,4 @@
-// Session activity mirrored into `state` ops: status, waiting, queued, and remote compaction requests
+// Session activity mirrored into `state` ops: status, waiting, and remote compaction requests
 // (DESIGN.md §5.1, §6.3, §8.5). No pi imports.
 import type { Waiting } from "./waiting.ts";
 
@@ -24,8 +24,6 @@ export class Activity {
 
 	get compacting() { return this.normalCompacting || this.quietCompactionId !== undefined; }
 	waiting: Waiting | null = null;
-	/** Queued steering and follow-up messages (§5.1 `queued`). */
-	queued = 0;
 	compactRequest: { resolve: (v: object) => void; reject: (err: Error) => void } | undefined;
 
 	status(): SessionStatus {
@@ -37,11 +35,9 @@ export class Activity {
 		return { status: this.status() };
 	}
 
-	/** `agent_settled`. pi has no queue left unless `hasPending`. */
-	agentSettled(hasPending: boolean) {
+	agentSettled() {
 		this.running = false;
-		if (!hasPending) this.queued = 0;
-		return { status: this.status(), queued: this.queued };
+		return { status: this.status() };
 	}
 
 	promptStart(waiting: Waiting) {
@@ -52,32 +48,6 @@ export class Activity {
 	promptEnd() {
 		this.waiting = null;
 		return { status: this.status(), waiting: null };
-	}
-
-	/** `input` event. Counted when pi will queue it; undefined when nothing changed. */
-	input(streamingBehavior: string | undefined) {
-		if (!streamingBehavior) return undefined;
-		this.queued++;
-		return { queued: this.queued };
-	}
-
-	/**
-	 * A user message starts (a queued one is being delivered), or a turn ended. pi only says whether anything is
-	 * still queued, so an input that another extension handled (counted, never delivered) is corrected here
-	 * once the queue is empty.
-	 */
-	userMessageStart(hasPending: boolean) {
-		return this.setQueued(hasPending ? Math.max(0, this.queued - 1) : 0);
-	}
-
-	turnEnd(hasPending: boolean) {
-		return hasPending ? undefined : this.setQueued(0);
-	}
-
-	setQueued(n: number) {
-		if (n === this.queued) return undefined;
-		this.queued = n;
-		return { queued: n };
 	}
 
 	/**

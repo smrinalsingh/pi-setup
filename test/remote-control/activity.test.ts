@@ -18,7 +18,7 @@ test("a dialog restores working or idle, whichever is current when it closes", (
 	assert.deepEqual(a.promptStart({ kind: "confirm", title: "Allow?" }), { status: "waiting", waiting: { kind: "confirm", title: "Allow?" } });
 	assert.deepEqual(a.promptEnd(), { status: "working", waiting: null });
 	a.promptStart({ kind: "select", title: "Pick" });
-	assert.deepEqual(a.agentSettled(false), { status: "waiting", queued: 0 }, "settling under a dialog stays waiting");
+	assert.deepEqual(a.agentSettled(), { status: "waiting" }, "settling under a dialog stays waiting");
 	assert.deepEqual(a.promptEnd(), { status: "idle", waiting: null });
 });
 
@@ -92,31 +92,4 @@ test("requestCompaction settles when compaction starts; one at a time; errors be
 
 	// onComplete without a session_before_compact (not expected, but it must not hang).
 	assert.deepEqual(await a.requestCompaction((s) => s()), {});
-});
-
-test("queued: counted on input while streaming, one less per delivered message, reset when pi's queue is empty", () => {
-	const a = new Activity();
-	assert.equal(a.input(undefined), undefined, "idle input is not queued");
-	assert.deepEqual(a.input("steer"), { queued: 1 });
-	assert.deepEqual(a.input("followUp"), { queued: 2 });
-	assert.deepEqual(a.userMessageStart(true), { queued: 1 });
-	assert.deepEqual(a.userMessageStart(false), { queued: 0 });
-	assert.equal(a.userMessageStart(false), undefined, "no change, nothing to send");
-	assert.equal(a.turnEnd(false), undefined);
-});
-
-test("queued: an input another extension handled (counted, never delivered) is corrected once pi's queue is empty", () => {
-	const a = new Activity();
-	a.agentStart();
-	a.input("steer"); // handled by another extension: never queued, never delivered
-	a.input("steer"); // really queued
-	assert.equal(a.queued, 2);
-	assert.deepEqual(a.userMessageStart(false), { queued: 0 }, "the real one was delivered and nothing is pending");
-	a.input("followUp");
-	assert.equal(a.turnEnd(true), undefined, "still pending: keep the count");
-	assert.deepEqual(a.turnEnd(false), { queued: 0 });
-	a.input("followUp");
-	assert.deepEqual(a.agentSettled(false), { status: "idle", queued: 0 });
-	a.input("followUp");
-	assert.deepEqual(a.agentSettled(true), { status: "idle", queued: 1 });
 });

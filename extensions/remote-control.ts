@@ -24,7 +24,7 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, getSettingsListTheme, VERSION } from "@earendil-works/pi-coding-agent";
-import { Container, type SettingItem, SettingsList } from "@earendil-works/pi-tui";
+import { Container, getKeybindings, type SettingItem, SettingsList } from "@earendil-works/pi-tui";
 import { randomBytes } from "node:crypto";
 import { accessSync, existsSync, constants as fsConstants, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { IDLE_COMPACTION_COMMITTED, idleCompactionAttempt } from "../lib/idle-compact/quiet.ts";
 import { Activity } from "../lib/remote-control/activity.ts";
 import { parseRcArgs, type RcArgs, rcCompletions } from "../lib/remote-control/args.ts";
+import { clearHostedQueue } from "../lib/remote-control/clear-hosted-queue.ts";
 import {
 	CONFIG_FILE,
 	isPaired,
@@ -54,6 +55,7 @@ import { requestPairing, requestUnpair } from "../lib/remote-control/hub-http.ts
 import { contentText, firstUserText } from "../lib/remote-control/items.ts";
 import { modelRefusal, selectableModels } from "../lib/remote-control/models.ts";
 import { LiveSession } from "../lib/remote-control/live-session.ts";
+import { PendingMessages } from "../lib/remote-control/pending-messages.ts";
 import { createSeenGate, isTerminalPresenceInput, supportsTerminalPresence } from "../lib/remote-control/presence.ts";
 import { COMPACTION_IN_PROGRESS, decideRemotePrompt, waitForQuietCompaction } from "../lib/remote-control/remote-prompt.ts";
 import {
@@ -82,7 +84,18 @@ import {
 	validOrigin,
 } from "../lib/remote-control/rewind.ts";
 import { Shells, shellsRunning } from "../lib/remote-control/shells.ts";
-import { remoteCommandList } from "../lib/remote-control/slash.ts";
+import { piCommandName, remoteCommandList } from "../lib/remote-control/slash.ts";
+import {
+	IMAGES_NOT_RESENT,
+	IMAGES_NOT_RESENT_ENTRY,
+	restoreTerminalQueue,
+	stopReplayContent,
+	takeHostedQueue,
+	takeTerminalQueue,
+	WAITING_NOT_SENT,
+	WAITING_NOT_SENT_ENTRY,
+	type StopQueue,
+} from "../lib/remote-control/stop-pending.ts";
 import {
 	cleanHubText,
 	type ConnState,
@@ -257,7 +270,13 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 
 	// Agent activity mirrored into `state` ops.
 	const activity = new Activity();
+	const pending = new PendingMessages();
 	const prompts = new WaitingTracker();
+	let firstRunMessage = false;
+	let terminalQueue: StopQueue | undefined;
+	let clearingHostedQueue = false;
+	let stopReplay: { texts: string[]; answered: boolean } | undefined;
+	const preparingReplay = () => !!terminalQueue || clearingHostedQueue;
 	let lastTitle: string | undefined;
 
 	const ready = () => !!conn?.ready;
@@ -393,11 +412,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	}
 
 	function handoffIdle(c: ExtensionContext) {
-		return c.isIdle() && !activity.compacting && !activity.compactRequest;
+		return c.isIdle() && !activity.compacting && !activity.compactRequest && !preparingReplay();
 	}
 
 	function checkHandoffAdmission(passive = false) {
-		if (move.active || (end.active && !passive) || releaseGate !== undefined || taking) throw new Error("busy");
+		if (move.active || (end.active && !passive) || releaseGate !== undefined || taking || (preparingReplay() && !passive)) throw new Error("busy");
 	}
 
 	// The daemon's inherited IPC pipe is not exposed to the hub. Check identity and idle, then close
@@ -467,7 +486,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	};
 	const titleOf = (c: ExtensionContext, pendingUserText?: string) =>
 		sessionTitle(c.sessionManager.getSessionName() ?? null, firstUserText(c.sessionManager.getBranch()) ?? pendingUserText);
-	const fullState = (c: ExtensionContext) => {
+	const sessionState = (c: ExtensionContext) => {
 		lastTitle = titleOf(c);
 		return {
 			status: activity.status(),
@@ -477,12 +496,55 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			model: modelInfo(c),
 			thinking: pi.getThinkingLevel(),
 			context: contextInfo(c),
-			queued: activity.queued,
+			queued: pending.queued,
 		};
 	};
 	const sendState = (fields: object | undefined) => {
 		if (fields) send({ t: "state", ...fields });
 	};
+
+	function waitingNotSent(c: ExtensionContext, texts: string[], reason?: string) {
+		if (c.mode === "tui") {
+			restoreTerminalQueue(c.ui, texts);
+			c.ui.notify(reason ? `${WAITING_NOT_SENT}: ${reason}` : WAITING_NOT_SENT, "warning");
+		} else {
+			pi.appendEntry(WAITING_NOT_SENT_ENTRY, { text: (reason ? [reason, ...texts] : texts).join("\n\n") });
+			scanAppended();
+		}
+	}
+
+	function snapshotTerminalStop(c: ExtensionContext) {
+		const draft = c.ui.getEditorText();
+		const entries = pending.entries();
+		return () => {
+			if (disposed || c.hasPendingMessages()) return; // e.g. Esc was handled by a dialog, not the editor.
+			terminalQueue = takeTerminalQueue(c.ui, draft, entries);
+			if (!terminalQueue) c.ui.notify(WAITING_NOT_SENT, "warning");
+			sendState(pending.clear());
+		};
+	}
+
+	function replayQueue(c: ExtensionContext, queue: StopQueue | undefined) {
+		if (!queue || disposed) return;
+		const { texts, images, imagesOmitted } = queue;
+		if (imagesOmitted) {
+			const text = `${imagesOmitted} ${imagesOmitted === 1 ? "image" : "images"} from the waiting messages could not be resent`;
+			pi.appendEntry(IMAGES_NOT_RESENT_ENTRY, { text });
+			scanAppended();
+			if (c.mode === "tui") c.ui.notify(`${IMAGES_NOT_RESENT}: ${text}`, "warning");
+		}
+		if (!texts.length) return;
+		const content = stopReplayContent(queue);
+		if (!content || !c.model) return waitingNotSent(c, texts);
+		const maxImages = c.model.inputLimits?.images?.maxPerMessage;
+		if (maxImages !== undefined && images.length > maxImages) {
+			return waitingNotSent(c, texts, `The selected model's per-message image limit is ${maxImages}; ${images.length} were waiting.`);
+		}
+		stopReplay = { texts, answered: false };
+		// Pi's queue already contains expanded text; send it literally.
+		try { pi.sendUserMessage(content); }
+		catch { stopReplay = undefined; waitingNotSent(c, texts); }
+	}
 
 	// Also run on branch changes while detached, so the entry scan never re-sends what a snapshot covers. Behind a
 	// held user `add` it is built when it is sent, so it never goes out older than that add.
@@ -494,7 +556,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			const branch = c.sessionManager.getBranch();
 			if (!ready()) return transcript.markSeen(branch);
 			transcript.sendSnapshot(branch, altCounts(c.sessionManager.getEntries()));
-			sendState(fullState(c));
+			sendState({ ...sessionState(c), ...pending.state() });
 		} catch (err) {
 			lastError = `snapshot failed: ${errText(err)}`;
 		}
@@ -545,7 +607,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				caps: ["rewind", ...(supportsMove(c) ? ["move"] : []), ...(supportsTerminalControls(c) ? ["detach", "end"] : [])],
 				...originField(c),
 			},
-			state: fullState(c),
+			// The bounded pending list can still exceed auth's 64 KiB cap. Send it only after ready.
+			state: sessionState(c),
 		};
 	};
 
@@ -933,9 +996,12 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				// §16.2: no prompt from the panel while a rewind, fork or navigate has not finished.
 				if (treeOp) throw new Error(REWIND_ERRORS.stillWorking);
 				return remotePrompt(c, cmd);
-			case "abort":
+			case "abort": {
+				const finish = c.mode === "tui" && !c.isIdle() && !activity.compacting && c.hasPendingMessages() ? snapshotTerminalStop(c) : undefined;
 				c.abort();
+				finish?.();
 				return {};
+			}
 			case "compact":
 				return compact(c, typeof cmd.instructions === "string" ? cmd.instructions : undefined);
 			case "set_model":
@@ -1010,6 +1076,16 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (supportsTerminalControls(c)) unsubscribeHandoffInput = c.ui.onTerminalInput(data => {
 			if (terminalExitReceipt) return { consume: true };
 			if (isTerminalPresenceInput(data)) move.cancel();
+			const current = ctx;
+			if (current?.hasPendingMessages()) {
+				const keys = getKeybindings();
+				// Observe the native action rather than consuming it; stock dialogs can handle Esc themselves.
+				if (keys.matches(data, "app.interrupt") && !current.isIdle() && !activity.compacting && !activity.waiting && !prompts.ownPanelOpen) {
+					queueMicrotask(snapshotTerminalStop(current));
+				} else if (keys.matches(data, "app.message.dequeue")) {
+					queueMicrotask(() => { if (!disposed) sendState(pending.reconcile(current.hasPendingMessages())); });
+				}
+			}
 			return undefined;
 		});
 		let parked: ParkedFork | undefined;
@@ -1188,21 +1264,46 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("agent_start", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
+		// A new run emits its trigger before polling the queue; a continuation has no trigger.
+		firstRunMessage = !activity.running;
 		sendState(activity.agentStart());
 	});
-	pi.on("agent_settled", (_e, c) => {
+	pi.on("agent_settled", async (e, c) => {
 		if (disposed) return;
 		ctx = c;
 		lastSettledAt = Date.now();
-		const fields = activity.agentSettled(c.hasPendingMessages());
+		const queue = pending.reconcile(c.hasPendingMessages());
+		const fields = activity.agentSettled();
 		transcript.settled();
 		scanAppended();
-		if (ready()) sendState({ ...fields, context: contextInfo(c) });
+		// §8.5: the settled state always carries `queued`.
+		if (ready()) sendState({ ...fields, queued: pending.queued, ...queue, context: contextInfo(c) });
+
+		if (stopReplay) {
+			if (!e.aborted && !stopReplay.answered) waitingNotSent(c, stopReplay.texts);
+			stopReplay = undefined;
+		}
+		const terminal = terminalQueue;
+		terminalQueue = undefined;
+		if (!e.aborted) {
+			if (terminal) waitingNotSent(c, terminal.texts);
+			return;
+		}
+		if (terminal) replayQueue(c, terminal);
+		else if (hosted && c.mode === "rpc" && c.hasPendingMessages()) {
+			clearingHostedQueue = true;
+			try {
+				const cleared = await takeHostedQueue(() => clearHostedQueue(process), pending.entries(), texts => waitingNotSent(c, texts));
+				if (disposed) return;
+				sendState(pending.reconcile(c.hasPendingMessages()));
+				replayQueue(c, cleared);
+			} finally { clearingHostedQueue = false; }
+		}
 	});
 	pi.on("turn_end", (e, c) => {
 		if (disposed) return;
 		ctx = c;
-		const queued = activity.turnEnd(c.hasPendingMessages());
+		const queued = pending.reconcile(c.hasPendingMessages());
 		scanAppended();
 		transcript.finishToolBatch(e.messageEntryId, e.toolResultEntryIds);
 		if (ready()) sendState({ ...queued, context: contextInfo(c) });
@@ -1258,15 +1359,19 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		ctx = c;
 		if (e.source === "interactive") move.cancel();
 		lastInputAt = Date.now();
-		sendState(activity.input(e.streamingBehavior));
+		const command = e.streamingBehavior && e.text.startsWith("/") ? piCommandName(e.text) : undefined;
+		const source = command && pi.getCommands().find(info => info.name === command)?.source;
+		sendState(pending.input(e.text, e.streamingBehavior, e.images, source === "skill" || source === "prompt" ? source : undefined));
 	});
 
 	pi.on("message_start", (e, c) => {
 		if (disposed) return;
 		ctx = c;
 		const m = e.message as Any;
+		const startingUserPrompt = firstRunMessage && m.role === "user";
+		if (m.role !== "system") firstRunMessage = false;
 		if (m.role === "assistant") transcript.messageStart(m);
-		else if (m.role === "user") sendState(activity.userMessageStart(c.hasPendingMessages()));
+		else if (m.role === "user") sendState(pending.delivered(contentText(m.content), c.hasPendingMessages(), startingUserPrompt));
 	});
 
 	pi.on("message_update", (e, c) => {
@@ -1280,6 +1385,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		ctx = c;
 		if (live && !live.marked) setImmediate(() => { void live?.check(); });
 		const m = e.message as Any;
+		if (stopReplay && m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted") stopReplay.answered = true;
 		transcript.messageEnd(m);
 		// Custom messages are persisted right after this handler; pick them up as entries.
 		if (m.role === "custom") {

@@ -128,8 +128,21 @@ free text to the daemon is a takeover search query. Prompts still go to the sess
   auto-approves anything.
 - Project trust: the daemon never passes an approval flag. In a folder whose project settings pi has not
   been told to trust, pi runs without them, as it does for any headless run.
-- Stop: close the child's input (pi shuts down cleanly), `SIGTERM` after 10 s, `SIGKILL` after 5 more.
-  Only for a session this daemon is hosting.
+- **Stop & send** in the composer stops the reply, not the process. After pi settles, the extension
+  asks its parent over the inherited IPC pipe to read and clear pi's waiting texts (`clear_queue`).
+  The replay is one regular user message, with the texts separated by blank lines. It reattaches
+  retained images in queue order only for modes whose native count matches the extension's count.
+  Omissions appear in a separate **Images not resent** note. If no content remains, the model's
+  declared per-message image limit is exceeded, or the replay run fails, the session shows a
+  **Waiting messages not sent** note.
+  Known limits:
+  - The replay can be rejected or intercepted before its run starts; pi's `sendUserMessage` is fire-and-forget.
+  - A `clear_queue` reply over the daemon's 8 MiB line cap falls back to the extension's own text record in the failure note.
+  - New terminal input submitted while the stopped run settles can reach the model before the replay.
+  - When an expanded template matches a literal message, the wrong waiting bubble can briefly disappear; this is display-only and corrects itself.
+  - The terminal exposes only joined text, so if any waiting message was expanded, image alignment relies on the tracker's per-mode order and counts without independent verification.
+- End session: close the child's input (pi shuts down cleanly), `SIGTERM` after 10 s, `SIGKILL` after
+  5 more. Only for a session this daemon is hosting.
 - A hosted session with no activity for 12 h (no turn, no prompt, no compaction) is stopped, whether
   or not a browser has it open. It stays resumable.
 - If the daemon stops or crashes, its sessions end with it (the service's control group); they are
