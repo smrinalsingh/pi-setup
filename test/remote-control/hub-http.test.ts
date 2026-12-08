@@ -5,6 +5,7 @@ import { normalizeHubUrl, type HubUrl } from "../../lib/remote-control/config.ts
 import { postJson, requestPairing, requestUnpair } from "../../lib/remote-control/hub-http.ts";
 // @ts-ignore test-only ESM helper
 import { startFakeHub } from "./fake-hub.mjs";
+import { tlsFixture, tlsSkip } from "./tls-fixture.mjs";
 
 type Seen = { path: string; headers: IncomingMessage["headers"]; body: string };
 let seen: Seen[] = [];
@@ -84,6 +85,47 @@ test("requestUnpair: true only when the hub confirms", async () => {
 	assert.equal(await requestUnpair(endpoint, { deviceId: "d", token: "t" }, 2000), false);
 	assert.equal(await requestUnpair(normalizeHubUrl("http://127.0.0.1:1"), { deviceId: "d", token: "t" }, 2000), false);
 });
+
+for (const pinned of [false, true]) {
+	test(`${pinned ? "pinned HTTPS" : "plain HTTP"}: pair caps streamed bytes and unpair does not wait for a body`,
+		{ skip: pinned && tlsSkip, timeout: 5000 }, async (t) => {
+			const tls = pinned ? tlsFixture(t) : undefined;
+			const create = tls?.serverFor ?? createServer;
+			const pairClosed = Promise.withResolvers<void>();
+			const unpairClosed = Promise.withResolvers<void>();
+			const limit = 64 * 1024;
+			const creds = { deviceId: "d_fixture", token: "fixture" };
+			const full = JSON.stringify(creds).padEnd(limit);
+			let overflow = false;
+			const listener = create((req: IncomingMessage, res: ServerResponse) => {
+				req.resume();
+				res.writeHead(200, { "content-type": "application/json" });
+				if (req.url === "/unpair") {
+					res.once("close", unpairClosed.resolve);
+					res.flushHeaders(); // Deliberately never send or finish the body.
+					return;
+				}
+				res.write(full.slice(0, limit / 2)); // No Content-Length.
+				if (!overflow) return res.end(full.slice(limit / 2));
+				res.once("close", pairClosed.resolve);
+				res.write(full.slice(limit / 2) + " ");
+			});
+			await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+			t.after(() => new Promise<void>((resolve) => {
+				listener.closeAllConnections();
+				listener.close(() => resolve());
+			}));
+			const addr = listener.address();
+			assert.ok(addr && typeof addr !== "string");
+			const target = normalizeHubUrl(`${pinned ? "https" : "http"}://127.0.0.1:${addr.port}${tls ? `#${tls.pin}` : ""}`);
+			assert.deepEqual(await requestPairing(target, pairReq), creds, "allow a body of exactly 64 KiB");
+			overflow = true;
+			await assert.rejects(requestPairing(target, pairReq), /hub response exceeds 64 KiB/);
+			await pairClosed.promise;
+			assert.equal(await requestUnpair(target, creds, 10_000), true, "headers alone confirm revocation");
+			await unpairClosed.promise;
+		});
+}
 
 test("the fake hub applies the agent-listener rules: Origin → 403, non-JSON POST → 415, headers recorded", async () => {
 	const hub = await startFakeHub({ codes: [] });

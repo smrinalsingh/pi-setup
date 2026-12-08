@@ -232,7 +232,7 @@ test('installed unit ExecStart/env connect to loopback and host a real pi sessio
 		const status = s.run(['status']);
 		assert.ok(status.includes(`Hosted sessions: ${start.data.sessionId}`));
 		assert.match(status, /Hub connection: connected/);
-		assert.match(status, /running 0.16.0, installed 0.16.0/);
+		assert.match(status, /running 0.17.0, installed 0.17.0/);
 	} finally {
 		if (p.exitCode === null && !p.signalCode) p.kill('SIGTERM');
 		assert.deepEqual(await exit, [0, null], log);

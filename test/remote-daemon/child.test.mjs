@@ -116,3 +116,76 @@ dialog('startup');
 		assert.equal(child.dialogs.size, 0);
 	} finally { await child.stop(); }
 });
+
+test('HostedChild resets the 30 s stdin stall deadline after a write drains', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const writes = [];
+	const child = Object.assign(Object.create(HostedChild.prototype), {
+		inputQueue: [],
+		inputBytes: 0,
+		proc: { stdin: { write: (_line, done) => writes.push(done) } },
+		fail(reason) { this.failure = reason; }
+	});
+	child.write({ id: 'first', type: 'get_state' });
+	t.mock.timers.tick(15_000);
+	child.write({ id: 'second', type: 'get_state' });
+	t.mock.timers.tick(14_999);
+	assert.equal(child.failure, undefined);
+	assert.equal(writes.length, 1, 'only one write is in flight');
+	writes.shift()();
+	assert.equal(writes.length, 1);
+	t.mock.timers.tick(15_000);
+	child.write({ id: 'third', type: 'get_state' });
+	t.mock.timers.tick(14_999);
+	assert.equal(child.failure, undefined);
+	t.mock.timers.tick(1);
+	assert.equal(child.failure, 'pi input stalled');
+});
+
+test('HostedChild drains two maximum-size escaped dialog answers and a state query in order', async t => {
+	const root = mkdtempSync(join(tmpdir(), 'pi-rc-dialog-drain-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const pi = join(root, 'fake-pi');
+	const file = join(root, 'records');
+	writeFileSync(pi, `#!/usr/bin/env node
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const send = rec => process.stdout.write(JSON.stringify(rec) + '\\n');
+const value = id => (id === 'first' ? '\\u0000' : '\\u0001').repeat(256 * 1024);
+const input = createInterface({ input: process.stdin });
+process.on('message', m => {
+	if (m.resume) input.resume();
+	if (m.op !== 'open') return;
+	process.send({ t: m.t, op: 'ack', id: m.id });
+	process.send({ t: m.t, op: 'answer', id: m.id, answer: { value: value(m.id) } });
+	if (m.id === 'second') process.send({ answersSent: true });
+});
+input.on('line', line => {
+	const rec = JSON.parse(line);
+	if (rec.type === 'get_state') {
+		send({ id: rec.id, type: 'response', command: 'get_state', success: true, data: { sessionId: 'fixture', sessionFile: '/fixture.jsonl' } });
+		if (rec.id === 'host-state') {
+			input.pause();
+			for (const id of ['first', 'second']) send({ type: 'extension_ui_request', id, method: 'editor', title: id });
+		} else appendFileSync(${JSON.stringify(file)}, 'query\\n');
+	} else appendFileSync(${JSON.stringify(file)}, rec.id + ':' + (rec.type === 'extension_ui_response' && rec.value === value(rec.id)) + '\\n');
+}).on('close', () => process.exit(0));
+`, { mode: 0o700 });
+	const child = new HostedChild({ pi, env: { PATH: process.env.PATH }, cwd: root, folder: 'fixture' });
+	let answersSent = false;
+	child.proc.on('message', m => { if (m.answersSent) answersSent = true; });
+	try {
+		await child.ready;
+		await until(() => answersSent, 'two answers sent while stdin is paused');
+		assert.ok(!child.stopping, child.failure);
+		assert.ok(!existsSync(file), 'the child has not read either answer yet');
+		const query = child.currentSession();
+		child.proc.send({ resume: true });
+		assert.deepEqual(await query, { sessionId: 'fixture', file: '/fixture.jsonl', name: null });
+		assert.equal(readFileSync(file, 'utf8'), 'first:true\nsecond:true\nquery\n');
+		assert.equal(child.dialogs.size, 0);
+	} finally {
+		if (child.proc.connected) child.proc.send({ resume: true }, () => {});
+		await child.stop();
+	}
+});

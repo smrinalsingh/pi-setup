@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { get as getHttps } from "node:https";
 import { createServer, type Socket } from "node:net";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { normalizeHubUrl } from "../../lib/remote-control/config.ts";
 import { HubConnection } from "../../lib/remote-control/connection.ts";
 import { postJson, requestPairing, requestUnpair } from "../../lib/remote-control/hub-http.ts";
@@ -92,7 +92,7 @@ test("HTTPS refuses a missing pin and never resends pairing data to a redirect t
 	assert.deepEqual(paths, ["/pair"]);
 });
 
-test("timing out a pinned request tears down a stalled TLS handshake", async (t) => {
+test("timing out a pinned request tears down a stalled TLS handshake", { timeout: 5000 }, async (t) => {
 	const sockets = new Set<Socket>();
 	const server = createServer((socket) => {
 		sockets.add(socket);
@@ -107,7 +107,11 @@ test("timing out a pinned request tears down a stalled TLS handshake", async (t)
 	const addr = server.address();
 	assert.ok(addr && typeof addr !== "string");
 	const endpoint = normalizeHubUrl(`https://127.0.0.1:${addr.port}#sha256/${"A".repeat(43)}`);
-	await assert.rejects(requestPairing(endpoint, pairReq, 100), /operation was aborted/i);
-	for (let i = 0; sockets.size > 0 && i < 50; i++) await sleep(10);
-	assert.equal(sockets.size, 0, "timing out does not leave a socket alive before the HTTP handoff");
+	const accepted = once(server, "connection", { signal: t.signal });
+	const timedOut = assert.rejects(requestPairing(endpoint, pairReq, 100), /operation was aborted/i);
+	const [socket] = await accepted;
+	const closed = once(socket, "close", { signal: t.signal });
+	await timedOut;
+	await closed;
+	assert.ok(socket.destroyed, "the accepted socket was torn down before the HTTP handoff");
 });

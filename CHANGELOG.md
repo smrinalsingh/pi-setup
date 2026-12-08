@@ -3,6 +3,25 @@
 Pi shows entries newer than the last-seen version after `pi update --extensions`.
 Bump `version` in package.json with every change you want announced.
 
+## [0.17.0] - 2026-12-09
+
+Pi Remote (needs add-on 0.13.0):
+- **Built-in commands open the panel's own screens.** `/model`, `/thinking`, `/tree`, `/fork`, `/name`,
+  `/compact`, `/new`, `/resume`, `/quit`, `/session` and `/copy` open the matching panel UI instead of
+  "only works in the terminal". `/clone` is new. The rest (`/settings`, `/login`, `/rc` …) stay
+  terminal-only.
+- **Answer pi's questions from the panel.** When a command or tool asks something (pick from a list,
+  yes/no, a line of text, an editor), the panel shows it as a sheet and your answer goes back to pi;
+  whichever of the panel and the terminal answers first wins. Works in background sessions and, on pi
+  1.8.0, in terminal sessions (a multi-line editor there is shown read-only). Home Assistant notifies
+  "Pi needs an answer". `/rc`'s own dialogs never appear in the panel.
+- **Encrypted connections with a pinned key.** Pair with the TLS command from Add device
+  (`/rc pair https://…:8378#sha256/… <code>`): every connection then checks the hub's key before sending
+  anything, so pairing codes, tokens and sessions are encrypted end to end and nobody can pose as the hub,
+  also through tunnels and port forwards (use the forward's address and keep the `#sha256/…` part).
+  `/rc status` and `pi-rc status` show which transport is in use. Plain `http://` still works on your LAN.
+- Restart `pi-rc` (`systemctl --user restart pi-rc`) to get dialogs and TLS in background sessions.
+
 ## [0.16.0] - 2026-12-08
 
 Pi Remote (with add-on 0.12.0):

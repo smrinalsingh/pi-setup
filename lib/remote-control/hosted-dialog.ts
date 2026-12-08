@@ -10,20 +10,19 @@ export function hostedDialogExpiry(timeout: unknown, now: number): number | unde
 	return now + (timeout >= 1 && timeout <= 2_147_483_647 ? Math.trunc(timeout) : 1);
 }
 
+/** Hosted offers follow daemon IPC ids, not Pi's coalesced prompt events. */
 export class HostedDialogs {
 	private pending = new Map<string, () => void>();
 	private dialogs: DialogTracker;
 	private send: (message: object) => boolean;
 	private ownPanelOpen: () => boolean;
-	private waiting: () => boolean;
 	private note: (title: string) => void;
 
 	constructor(dialogs: DialogTracker, send: (message: object) => boolean, ownPanelOpen: () => boolean,
-		waiting: () => boolean, note: (title: string) => void) {
+		note: (title: string) => void) {
 		this.dialogs = dialogs;
 		this.send = send;
 		this.ownPanelOpen = ownPanelOpen;
-		this.waiting = waiting;
 		this.note = note;
 	}
 
@@ -43,23 +42,23 @@ export class HostedDialogs {
 		const expiresAt = typeof r.expiresAt === "number" && Number.isSafeInteger(r.expiresAt) ? r.expiresAt : undefined;
 		if (!this.send({ t: HOSTED_DIALOG, op: "ack", id })) return;
 		// /rc commands must not expose a dialog. The hosted child has no local input to fall back to.
-		if (this.ownPanelOpen()) {
-			this.send({ t: HOSTED_DIALOG, op: "answer", id, answer: { cancelled: true } });
-			return;
-		}
-		const close = this.waiting() && this.dialogs.open(dialog, expiresAt, answer => {
+		if (this.ownPanelOpen()) return this.cancel(id);
+		const close = this.dialogs.open(dialog, expiresAt, answer => {
 			this.pending.delete(id);
 			if (!this.send({ t: HOSTED_DIALOG, op: "answer", id, answer })) throw new Error("gone");
 		});
 		if (close) this.pending.set(id, close);
-		else this.send({ t: HOSTED_DIALOG, op: "forget", id });
+		else this.cancel(id);
 	}
 
-	/** Pi's coalesced end means there are no remaining native UI promises in this waiting span. */
-	clear(): void {
+	private cancel(id: string): void {
+		this.send({ t: HOSTED_DIALOG, op: "answer", id, answer: { cancelled: true } });
+	}
+
+	cancelAll(): void {
 		for (const [id, close] of this.pending) {
 			close();
-			this.send({ t: HOSTED_DIALOG, op: "forget", id });
+			this.cancel(id);
 		}
 		this.pending.clear();
 	}

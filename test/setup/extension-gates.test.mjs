@@ -351,6 +351,35 @@ test("remote-control win32 rewind and fork invoke their own internal command for
 	assert.equal(outbound.find((f) => f.reqId === "fork").error, "Another extension cancelled this.");
 });
 
+test("remote-control status uses the attached pairing until the pairing poll detaches an unusable replacement", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const notices = [];
+	let file;
+	const { ctx, commands, socket } = win32Session(t, [], (_api, c, dir) => {
+		c.ui.notify = (message, type) => notices.push({ message, type });
+		file = join(dir, "remote-control.json");
+	});
+	const saved = { version: 1, hubUrl: "https://127.0.0.1:1", deviceId: "d_new", token: "fixture-new" };
+	const hubPin = `sha256/${"A".repeat(43)}`;
+	writeFileSync(file, JSON.stringify({ ...saved, hubPin }));
+	await commands.get("rc")("status", ctx);
+	assert.match(notices.at(-1).message, /^Hub transport: plain HTTP \(LAN\)$/m);
+	assert.match(notices.at(-1).message, /\(d_1\)/);
+
+	writeFileSync(file, JSON.stringify(saved)); // HTTPS without a pin cannot attach.
+	t.mock.timers.tick(1000);
+	await new Promise(setImmediate);
+	assert.equal(socket.readyState, 3, "the old connection is retired even if its replacement is unusable");
+	assert.deepEqual(notices.filter(n => n.type === "warning"), [{
+		message: "Pi Remote: saved pairing changed; this session is detached. Check the pairing and run /rc on.", type: "warning",
+	}]);
+
+	writeFileSync(file, JSON.stringify({ ...saved, hubPin }));
+	await commands.get("rc")("status", ctx);
+	assert.match(notices.at(-1).message, /^Remote control: detached\n/);
+	assert.match(notices.at(-1).message, /^Hub transport: TLS, pinned sha256\/AAAAAAAA…$/m);
+});
+
 test("remote-control first pairing requires a URL and makes no request without it", async (t) => {
 	agent(t);
 	const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected fetch"); });

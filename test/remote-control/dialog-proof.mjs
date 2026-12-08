@@ -28,7 +28,7 @@ async function until(fn, label, ms = 8000) {
 	assert.fail(`timeout waiting for ${label}`);
 }
 
-async function fixture(t) {
+async function fixture(t, { probeFirst = false } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-dialog-proof-"));
 	const dir = join(root, "agent");
 	mkdirSync(dir);
@@ -38,7 +38,8 @@ async function fixture(t) {
 	const f = { hub: await startFakeHub({ devices }), devices, root, dir };
 	t.after(() => f.hub.stop());
 	saveConfig(join(dir, "remote-control.json"), { version: 1, hubUrl: f.hub.url, deviceId, token, autoEnable: false });
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "loopback", defaultModel: "local", quietStartup: true, extensions: [extension, probe] }));
+	const extensions = probeFirst ? [probe, extension] : [extension, probe];
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "loopback", defaultModel: "local", quietStartup: true, extensions }));
 	writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { loopback: {
 		baseUrl: `${f.hub.url}/v1`, api: "openai-completions", apiKey: "fixture-only", models: [{ id: "local" }],
 	} } }));
@@ -97,6 +98,50 @@ test("real hosted pi offers a dialog opened before the hub connects, queues simu
 		assert.equal((await until(() => f.events().find(e => e.mode === "timed"), "native timeout result")).result, null);
 		assert.equal(child.dialogs.size, 0);
 		assert.ok(!hub.requests.some(r => r.path === "/v1/chat/completions"));
+	} finally { await child.stop(); }
+});
+
+test("real hosted pi offers an IPC open before Pi Remote handles ui_prompt_start", { timeout: 25_000 }, async t => {
+	const f = await fixture(t, { probeFirst: true });
+	const { hub } = f;
+	const child = rpcChild(f);
+	try {
+		await child.ready;
+		await snap(hub);
+		hub.mark();
+		child.write({ id: "early-test", type: "prompt", message: "/dialog-proof early" });
+		const dialog = await dialogState(hub, "Early hosted dialog");
+		assert.ok(f.events().some(e => e.type === "ui_prompt_start" && e.title === dialog.title));
+		assert.ok(!hub.since().some(f => f.t === "state" && f.waiting), "the earlier start handler is still waiting for the native answer");
+		assert.equal((await dialogAnswer(hub, dialog.id, { value: "early answer" })).ok, true);
+		assert.equal((await until(() => f.events().find(e => e.mode === "early"), "early native result")).result, "early answer");
+		await hub.waitFor(f => f.t === "state" && f.waiting === null && f.dialog === null);
+	} finally { await child.stop(); }
+});
+
+test("real hosted pi cancels pending native dialogs across reload and offers new ones after rebind", { timeout: 25_000 }, async t => {
+	const f = await fixture(t);
+	const { hub } = f;
+	const child = rpcChild(f);
+	try {
+		await child.ready;
+		await snap(hub);
+		hub.mark();
+		child.write({ id: "pending-test", type: "prompt", message: "/dialog-proof reload pending" });
+		const { dialog: old } = await hub.waitFor(f => f.t === "state" && f.dialog?.title === "Pending input across reload" && f.dialog.more === 1);
+		hub.mark();
+		child.write({ id: "reload-test", type: "prompt", message: "/dialog-proof reload now" });
+		await auth(hub);
+		await snap(hub);
+		assert.deepEqual((await until(() => f.events().find(e => e.mode === "reload pending"), "native results across reload")).result, [null, false]);
+		assert.equal(child.dialogs.size, 0);
+		assert.equal((await dialogAnswer(hub, old.id, { value: "late" })).error, "gone");
+
+		hub.mark();
+		assert.equal((await hub.cmd({ t: "prompt", text: "/dialog-proof Rebound dialog" })).ok, true);
+		const dialog = await dialogState(hub, "Rebound dialog");
+		assert.equal((await dialogAnswer(hub, dialog.id, { value: "panel choice" })).ok, true);
+		assert.equal((await until(() => f.events().find(e => e.mode === "Rebound dialog"), "native result after reload")).result, "panel choice");
 	} finally { await child.stop(); }
 });
 

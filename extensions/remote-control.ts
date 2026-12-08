@@ -44,6 +44,7 @@ import {
 	type HubUrl,
 	type PairedConfig,
 	type RcConfig,
+	samePairing,
 	saveConfig,
 	withoutCredentials,
 } from "../lib/remote-control/config.ts";
@@ -266,6 +267,9 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	const supportsMove = (c: ExtensionContext) => platform === "linux" && supportsTerminalControls(c) && !subagentChild;
 
 	let conn: HubConnection | undefined;
+	let attachedConfig: PairedConfig | undefined;
+	let pairingPoll: ReturnType<typeof setInterval> | undefined;
+	let pairingGeneration = 0;
 	let state: ConnState = "detached";
 	let viewers = 0;
 	let hubName: string | undefined;
@@ -283,8 +287,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	let unwrapTerminalDialogs: (() => void) | undefined;
 	let hostedDialogs: HostedDialogs | undefined;
 	const onHostedDialog = (message: unknown) => hostedDialogs?.receive(message);
-	const onHostedDisconnect = () => {
-		hostedDialogs?.clear();
+	const closeHostedDialogs = () => {
+		hostedDialogs?.cancelAll();
 		hostedDialogs = undefined;
 	};
 	let firstRunMessage = false;
@@ -639,14 +643,44 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		}
 	};
 
-	function attach(cfg: PairedConfig): void {
+	const pairingChangedWarning = "Pi Remote: saved pairing changed; this session is detached. Check the pairing and run /rc on.";
+
+	function stopPairingPoll(): void {
+		clearInterval(pairingPoll);
+		pairingPoll = undefined;
+		attachedConfig = undefined;
+		pairingGeneration++;
+	}
+
+	async function checkSavedPairing(): Promise<void> {
+		const cfg = readConfig();
+		if (!attached() || samePairing(isPaired(cfg) ? cfg : undefined, attachedConfig)) return;
+		// Same device and token, new transport (http ↔ pinned https): reconnect like after a network drop, so the
+		// hub keeps the session (it goes offline briefly). A different device or token is a real re-pair: say `off`.
+		const transportOnly = isPaired(cfg) && !!attachedConfig && cfg.deviceId === attachedConfig.deviceId &&
+			cfg.token === attachedConfig.token;
+		const stopping = detach(transportOnly ? undefined : "off");
+		const gen = pairingGeneration;
+		await stopping;
+		// An explicit attach/detach or session shutdown takes precedence during the Close handshake.
+		if (disposed || conn || gen !== pairingGeneration) return;
+		const latest = readConfig();
+		if (!isPaired(latest) || runState[REMOTE_DETACH_KEY] || terminalExitReceipt || move.active || end.active ||
+			releaseGate !== undefined || taking || treeOp?.state === "running") {
+			return notify(pairingChangedWarning, "warning");
+		}
+		attach(latest, true);
+	}
+
+	function attach(cfg: PairedConfig, pairingChanged = false): void {
 		if (attached() || runState[REMOTE_DETACH_KEY]) return;
 		let hub: HubUrl;
 		try {
 			hub = normalizeHubUrl(cfg.hubUrl, cfg.hubPin);
 		} catch (err) {
 			lastError = errText(err);
-			notify(`Pi Remote: ${lastError}`, "error");
+			if (pairingChanged) notify(pairingChangedWarning, "warning");
+			else notify(`Pi Remote: ${lastError}`, "error");
 			return;
 		}
 		hubName = cfg.hubName;
@@ -654,12 +688,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		notifiedFatal = false;
 		const shouldSendSeen = createSeenGate(() => performance.now());
 		let lastPinWarning: string | undefined;
+		let warnedPairingRetry = false;
 		const c: HubConnection = new HubConnection({
 			url: hub.ws,
 			hubPin: hub.hubPin,
 			auth: () => buildAuth(cfg),
 			onReady: (msg) => {
 				if (conn !== c) return;
+				pairingChanged = false;
 				lastPinWarning = undefined;
 				const name = cleanHubText((msg.hub as { name?: unknown } | undefined)?.name, 100);
 				if (name) hubName = name;
@@ -692,6 +728,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 					lastPinWarning = c.pinError.message;
 					notify(`Pi Remote: ${lastPinWarning}`, "warning");
 				}
+				if (pairingChanged && s === "retrying" && !warnedPairingRetry) {
+					warnedPairingRetry = true;
+					if (!c.pinError) notify("Pi Remote: could not connect with the new pairing; retrying.", "warning");
+				}
+				if (c.stopped) stopPairingPoll();
 				if (s !== "connected") {
 					transcript.negotiateFiles(undefined);
 					connectedAt = undefined;
@@ -699,14 +740,18 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 					subagents?.stop();
 					shells.stop();
 				}
-				if ((code === 4401 || code === 4403 || code === 4426) && !notifiedFatal) {
+				if ((code === 4401 || code === 4403 || code === 4426 || (pairingChanged && code === 4409)) && !notifiedFatal) {
 					notifiedFatal = true;
-					notify(`Pi Remote: ${c.lastError}. ${code === 4426 ? "Update the hub or this package." : "Pair again with /rc pair."}`, "warning");
+					const help = code === 4426 ? "Update the hub or this package." : code === 4409 ? "Check the other connection before running /rc on." : "Pair again with /rc pair.";
+					notify(`Pi Remote: ${c.lastError}. ${help}`, "warning");
 				}
 				updateFooter();
 			},
 		});
 		conn = c;
+		attachedConfig = cfg;
+		pairingPoll = setInterval(() => void checkSavedPairing(), 1000);
+		pairingPoll.unref?.();
 		state = "connecting";
 		c.start();
 	}
@@ -714,6 +759,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function detach(bye?: ByeReason): Promise<void> {
 		const c = conn;
 		conn = undefined;
+		stopPairingPoll();
 		cancelQueuedTree();
 		stopPresence();
 		transcript.stop();
@@ -1099,10 +1145,9 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			hostedDialogs = new HostedDialogs(dialogs, message => {
 				if (!process.connected || !process.send) return false;
 				try { process.send(message, () => {}); return true; } catch { return false; }
-			}, () => prompts.ownPanelOpen, () => !!activity.waiting,
-				title => transcript.note("A dialog was cancelled", cleanHubText(title, 200)));
+			}, () => prompts.ownPanelOpen, title => transcript.note("A dialog was cancelled", cleanHubText(title, 200)));
 			process.on("message", onHostedDialog);
-			process.once("disconnect", onHostedDisconnect);
+			process.once("disconnect", closeHostedDialogs);
 		}
 		if (platform !== "win32") {
 			// RPC in Pi 1.8 can answer a queued get_state while a requested shutdown is
@@ -1255,6 +1300,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		const cn = conn;
 		conn = undefined;
+		stopPairingPoll();
 		cancelQueuedTree();
 		// Only the panel's own (claimed) fork is answered, by the new instance once the new session exists.
 		const req = treeOp;
@@ -1265,8 +1311,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		end.cancel();
 		process.off("message", onReleaseRequest);
 		process.off("message", onHostedDialog);
-		process.off("disconnect", onHostedDisconnect);
-		onHostedDisconnect();
+		process.off("disconnect", closeHostedDialogs);
+		closeHostedDialogs();
 		unwrapTerminalDialogs?.();
 		unwrapTerminalDialogs = undefined;
 		unsubscribeHandoffInput?.();
@@ -1309,7 +1355,6 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		ctx = c;
 		activity.compactionEnd();
-		if (!activity.waiting) hostedDialogs?.clear();
 		// The snapshot's full state carries the restored status.
 		sendSnapshot();
 	});
@@ -1324,7 +1369,6 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("session_tree", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
-		if (!activity.waiting) hostedDialogs?.clear();
 		transcript.branchChanged();
 		// During a panel operation the snapshot follows its reply (§16.2).
 		if (treeOp) snapshotOwed = true;
@@ -1343,7 +1387,6 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		ctx = c;
 		lastSettledAt = Date.now();
-		if (!activity.waiting) hostedDialogs?.clear();
 		const queue = pending.reconcile(c.hasPendingMessages());
 		const fields = activity.agentSettled();
 		transcript.settled();
@@ -1400,7 +1443,6 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("ui_prompt_end", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
-		hostedDialogs?.clear();
 		if (prompts.end()) sendState(activity.promptEnd());
 	});
 	pi.on("model_select", (_e, c) => {
@@ -1501,15 +1543,16 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	// ---------- /rc ----------
 	const info = (): StatusInfo => {
 		const cfg = readConfig();
+		const active = attachedConfig ?? cfg;
 		const c = ctx;
 		return {
-			paired: isPaired(cfg),
+			paired: isPaired(active),
 			state,
-			hubName: hubName ?? cfg.hubName,
-			hubUrl: cfg.hubUrl,
-			hubPin: cfg.hubPin,
-			deviceName: cfg.deviceName,
-			deviceId: cfg.deviceId,
+			hubName: (attachedConfig && hubName) || active.hubName,
+			hubUrl: active.hubUrl,
+			hubPin: active.hubPin,
+			deviceName: active.deviceName,
+			deviceId: active.deviceId,
 			title: c ? titleOf(c) : "?",
 			sessionId: c?.sessionManager.getSessionId() ?? "?",
 			viewers,

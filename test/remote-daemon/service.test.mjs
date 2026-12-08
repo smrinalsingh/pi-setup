@@ -127,7 +127,7 @@ test('install/reinstall exact commands and modes; folders canonicalize, hot-edit
 	assert.match(s.run(['status']), /Service: running \/ enabled[\s\S]+Lingering: yes/);
 });
 
-test('install accepts a pinned HTTPS pairing and status abbreviates the saved pin', t => {
+test('install accepts a pinned HTTPS pairing and status labels the configured transport with an abbreviated pin', t => {
 	const s = sandbox(t);
 	const url = 'https://127.0.0.1:1';
 	const pin = `sha256/${'A'.repeat(43)}`;
@@ -137,10 +137,10 @@ test('install accepts a pinned HTTPS pairing and status abbreviates the saved pi
 	s.pair(url, pin);
 	assert.match(inst(s), /Service: enabled and running/);
 	const status = s.run(['status']);
-	assert.match(status, /^Hub transport: TLS, pinned sha256\/AAAAAAAA…$/m);
+	assert.match(status, /^Hub transport \(configured\): TLS, pinned sha256\/AAAAAAAA…$/m);
 	assert.ok(!status.includes(pin));
 	s.pair();
-	assert.match(s.run(['status']), /^Hub transport: plain HTTP \(LAN\)$/m);
+	assert.match(s.run(['status']), /^Hub transport \(configured\): plain HTTP \(LAN\)$/m);
 });
 
 test('install with lingering refused keeps a working service and gives the exact sudo command', t => {
@@ -211,7 +211,7 @@ test('status: absent/stopped/no manager/live daemon and stale versions; ignores 
 	writeFileSync(join(s.root, 'offline'), ''); assert.match(s.run(['status']), /user systemd unavailable; unit file installed/);
 	rmSync(join(s.root, 'offline')); s.run(['restart']);
 	statusWriter(s.dir, '0.5.0')('connected', [{ sessionId: 'test-session' }]);
-	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nDaemon version: running 0.5.0, installed 0.16.0 — run pi-rc restart/);
+	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nDaemon version: running 0.5.0, installed 0.17.0 — run pi-rc restart/);
 	const file = join(s.dir, STATUS_FILE); assert.equal(mode(file), 0o600);
 	writeFileSync(file, JSON.stringify({ ...runningStatus(s.dir), identity: 'old boot' }));
 	assert.doesNotMatch(s.run(['status']), /test-session|run pi-rc restart/);
@@ -243,7 +243,7 @@ test('bootstrap apply links the installed checkout (survives replacement), detec
 	chmodSync(target, 0o600); assert.match(setup('check').stdout, /not an executable regular file/); assert.notEqual(setup('apply').status, 0);
 	rmSync(target); mkdirSync(target); assert.match(setup('check').stdout, /not an executable regular file/);
 	rmSync(s.launcher); writeFileSync(s.launcher, 'not ours'); assert.notEqual(setup('apply').status, 0); assert.equal(text(s.launcher), 'not ours');
-	assert.equal(installedVersion(), '0.16.0');
+	assert.equal(installedVersion(), '0.17.0');
 });
 
 for (const leaf of ['config', 'unit']) test(`install rolls back a ${leaf} write failure without removing the obstacle; retry succeeds`, t => {

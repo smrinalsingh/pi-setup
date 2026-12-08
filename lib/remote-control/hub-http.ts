@@ -5,8 +5,32 @@ import { HubPinMismatchError, pinnedHubRequest } from "./hub-tls.ts";
 import { cleanHubText } from "./status.ts";
 
 type JsonResult = { status: number; ok: boolean; body: any };
+const RESPONSE_LIMIT = 64 * 1024;
+class HubResponseTooLarge extends Error {}
 
-async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPin?: string): Promise<JsonResult> {
+async function readJson(chunks: AsyncIterable<Uint8Array> | null, destroy?: () => void): Promise<any> {
+	if (!chunks) return {};
+	try {
+		const parts: Uint8Array[] = [];
+		let size = 0;
+		for await (const chunk of chunks) {
+			size += chunk.byteLength;
+			if (size > RESPONSE_LIMIT) {
+				destroy?.(); // Fetch cancels its stream when the iterator exits on throw.
+				throw new HubResponseTooLarge("hub response exceeds 64 KiB");
+			}
+			parts.push(chunk);
+		}
+		const json = JSON.parse(Buffer.concat(parts, size).toString("utf8"));
+		if (json && typeof json === "object") return json;
+	} catch (err) {
+		if (err instanceof HubResponseTooLarge) throw err;
+		// Treat an unreadable JSON body as empty.
+	}
+	return {};
+}
+
+async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPin: string | undefined, readBody: boolean): Promise<JsonResult> {
 	const res = await new Promise<IncomingMessage>((resolve, reject) => {
 		const req = pinnedHubRequest(url, hubPin, {
 			method: "POST",
@@ -22,19 +46,14 @@ async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPi
 		res.destroy();
 		throw new Error("hub redirected the request");
 	}
-	let json: any;
-	try {
-		const chunks: Buffer[] = [];
-		for await (const chunk of res) chunks.push(chunk);
-		json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-	} catch { /* Like fetch, treat an unreadable JSON body as empty. */ }
-	return { status, ok: status >= 200 && status < 300, body: json && typeof json === "object" ? json : {} };
+	if (!readBody) res.destroy();
+	return { status, ok: status >= 200 && status < 300, body: readBody ? await readJson(res, () => res.destroy()) : {} };
 }
 
-export async function postJson(url: string, body: object, timeoutMs: number, hubPin?: string): Promise<JsonResult> {
+export async function postJson(url: string, body: object, timeoutMs: number, hubPin?: string, readBody = true): Promise<JsonResult> {
 	const target = new URL(url);
 	const signal = AbortSignal.timeout(timeoutMs);
-	if (target.protocol === "https:") return postPinnedJson(target, JSON.stringify(body), signal, hubPin);
+	if (target.protocol === "https:") return postPinnedJson(target, JSON.stringify(body), signal, hubPin, readBody);
 	if (target.protocol !== "http:" || hubPin !== undefined) throw new Error("only an unpinned http:// or pinned https:// hub is supported");
 	const res = await fetch(url, {
 		method: "POST",
@@ -43,8 +62,8 @@ export async function postJson(url: string, body: object, timeoutMs: number, hub
 		redirect: "error",
 		signal,
 	});
-	const json = await res.json().catch(() => ({}));
-	return { status: res.status, ok: res.ok, body: json && typeof json === "object" ? json : {} };
+	if (!readBody) await res.body?.cancel().catch(() => {});
+	return { status: res.status, ok: res.ok, body: readBody ? await readJson(res.body) : {} };
 }
 
 export type PairRequest = { code: string; name: string; platform: string; user: string; piVersion: string };
@@ -83,7 +102,7 @@ export async function requestPairing({ base, hubPin }: HubUrl, req: PairRequest,
 /** Best-effort revocation; true when the hub confirmed it. Report a pin mismatch to the terminal. */
 export async function requestUnpair({ base, hubPin }: HubUrl, creds: { deviceId: string; token: string }, timeoutMs = 5_000): Promise<boolean> {
 	try {
-		return (await postJson(`${base}/unpair`, creds, timeoutMs, hubPin)).ok;
+		return (await postJson(`${base}/unpair`, creds, timeoutMs, hubPin, false)).ok;
 	} catch (err) {
 		if (err instanceof HubPinMismatchError) throw err;
 		return false;

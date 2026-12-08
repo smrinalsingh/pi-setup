@@ -48,7 +48,7 @@ a crash takes down one session and not the daemon or its siblings.
 | `pi-rc install <folder>…` | Needs the machine to be paired already (`/rc pair` with pinned HTTPS or plain HTTP). Writes the config, installs and starts the user service, turns lingering on for this user (and prints the one `sudo` command if the system refuses). Prints what it did and what the panel can now do. |
 | `pi-rc folders add\|remove\|list` | Edits or lists the configured roots; the running daemon picks up changes. |
 | `pi-rc takeover on\|off` | Allow or disallow discovery and reopening of saved sessions inside the roots and moving sessions to and from the daemon (§12). Off by default. |
-| `pi-rc status` | Service state, hub connection and transport (TLS with an abbreviated pin, or plain HTTP), roots, hosted sessions, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
+| `pi-rc status` | Service state, live hub connection state, configured hub transport (TLS with an abbreviated pin, or plain HTTP), roots, hosted sessions, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
 | `pi-rc restart` / `pi-rc uninstall` | Restart after an update; or stop, disable and remove the service and config (hosted sessions end; their files stay). |
 | `pi-rc serve` | The foreground daemon. What the service runs; also the way to try it without installing. |
 
@@ -127,8 +127,10 @@ free text to the daemon is a takeover search query. Prompts still go to the sess
   its `/agent` connection and the daemon writes the first accepted answer as `extension_ui_response`.
   Without an acknowledgement in 2 seconds (or before the session id is known), the daemon cancels
   instead. Out-of-limit requests also cancel, with a note when the extension is available. Custom
-  screens and `/rc` dialogs are not offered. pi's timeout still applies; an individual signal-aborted
-  dialog has no RPC close record, so it can remain visible until expiry or the waiting span ends.
+  screens and `/rc` dialogs are not offered. Reloading or ending the extension session cancels its pending offers.
+  Known limits:
+  - Pi gives no receipt: an answer can be reported accepted after pi already dropped the dialog, for example after a caller abort with no RPC close record.
+  - Dialogs opened during startup or reload may not be offered (hosted: may be cancelled; terminal: may not be wrapped).
 - Project trust: the daemon never passes an approval flag. In a folder whose project settings pi has not
   been told to trust, pi runs without them, as it does for any headless run.
 - **Stop & send** in the composer stops the reply, not the process. After pi settles, the extension

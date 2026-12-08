@@ -9,11 +9,10 @@ function fixture() {
 	const prompts = new WaitingTracker();
 	const messages: object[] = [];
 	const notes: string[] = [];
-	let waiting = true;
-	const bridge = new HostedDialogs(dialogs, message => (messages.push(message), true), () => prompts.ownPanelOpen, () => waiting, title => notes.push(title));
+	const bridge = new HostedDialogs(dialogs, message => (messages.push(message), true), () => prompts.ownPanelOpen, title => notes.push(title));
 	const open = (fields = {}) => bridge.receive({ t: HOSTED_DIALOG, id: "rpc-1", op: "open", ackBy: Date.now() + 1000,
 		dialog: { method: "editor", title: "Edit", prefill: "first draft" }, ...fields });
-	return { dialogs, prompts, bridge, messages, notes, open, notWaiting: () => { waiting = false; } };
+	return { dialogs, prompts, bridge, messages, notes, open };
 }
 
 test("a hosted editor is acknowledged and answerable with its own RPC id", () => {
@@ -27,33 +26,43 @@ test("a hosted editor is acknowledged and answerable with its own RPC id", () =>
 	assert.equal(dialogs.state, null);
 });
 
-test("hosted expiry and missing waiting spans prevent stale relay requests from being offered", () => {
-	const { messages, dialogs, open, notWaiting } = fixture();
+test("hosted expiry and ACK deadlines prevent stale relay requests from being offered", () => {
+	const { messages, dialogs, open } = fixture();
 	const now = Date.now();
 	assert.equal(hostedDialogExpiry(0, now), undefined);
 	assert.equal(hostedDialogExpiry(undefined, now), undefined);
 	assert.equal(hostedDialogExpiry(123.45, now), now + 123);
 	assert.equal(hostedDialogExpiry(3_000_000_000, now), now + 1);
 	open({ expiresAt: now - 10 });
-	assert.deepEqual(messages.map(m => (m as { op: string }).op), ["ack", "forget"]);
-	notWaiting();
-	open({ id: "rpc-2" });
-	assert.deepEqual(messages.slice(2).map(m => (m as { op: string }).op), ["ack", "forget"]);
-	open({ ackBy: now - 10 });
-	assert.equal(messages.length, 4);
+	open({ id: "rpc-2", ackBy: now - 10 });
+	assert.deepEqual(messages, [
+		{ t: HOSTED_DIALOG, op: "ack", id: "rpc-1" },
+		{ t: HOSTED_DIALOG, op: "answer", id: "rpc-1", answer: { cancelled: true } },
+	]);
 	assert.equal(dialogs.state, null);
 });
 
-test("the end of a hosted waiting span clears every tracked id and tells the daemon to forget", () => {
+test("a daemon close retires only its own hosted dialog", () => {
+	const { bridge, dialogs, open } = fixture();
+	open();
+	open({ id: "rpc-2", dialog: { method: "input", title: "Second" } });
+	const id = dialogs.state!.id;
+	bridge.receive({ t: HOSTED_DIALOG, op: "close", id: "rpc-1" });
+	assert.equal(dialogs.state?.title, "Second");
+	assert.throws(() => dialogs.answer({ id, value: "late" }), /gone/);
+});
+
+test("hosted shutdown cancels every tracked dialog instead of dropping its native request", () => {
 	const { bridge, messages, dialogs, open } = fixture();
 	open();
 	open({ id: "rpc-2" });
 	const id = dialogs.state!.id;
 	assert.equal(dialogs.state!.more, 1);
-	bridge.clear();
+	bridge.cancelAll();
+	bridge.cancelAll();
 	assert.equal(dialogs.state, null);
 	assert.throws(() => dialogs.answer({ id, value: "late" }), /gone/);
-	assert.deepEqual(messages.slice(2), ["rpc-1", "rpc-2"].map(id => ({ t: HOSTED_DIALOG, op: "forget", id })));
+	assert.deepEqual(messages.slice(2), ["rpc-1", "rpc-2"].map(id => ({ t: HOSTED_DIALOG, op: "answer", id, answer: { cancelled: true } })));
 });
 
 test("fallback clears the hosted offer and reports one cancellation note; /rc never offers or notes its dialog", async () => {

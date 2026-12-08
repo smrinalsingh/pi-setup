@@ -27,7 +27,7 @@ test('/rc status stale-daemon line is additive; setup-check warns once for the l
 	assert.equal(staleDaemonWarning(dir), undefined);
 	statusWriter(dir, '0.5.0')('connected', []);
 	const line = staleDaemonWarning(dir);
-	assert.match(line, /^Daemon version: running 0.5.0, installed 0.16.0 — run pi-rc restart[^\n]*$/);
+	assert.match(line, /^Daemon version: running 0.5.0, installed 0.17.0 — run pi-rc restart[^\n]*$/);
 	await start!(undefined, ctx); await start!(undefined, ctx);
 	assert.deepEqual(notifications.filter(s => s.includes('pi-rc restart')), [line]);
 	await command!(undefined, ctx);

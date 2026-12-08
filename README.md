@@ -171,6 +171,8 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   readable on that connection; use pinned TLS on untrusted networks. The hub refuses browser-style
   requests on the agent port; this extension sends no `Origin` header and follows no redirects. Text
   the hub sends that is shown in the terminal (hub name, errors) has control characters removed.
+  `/rc status` shows the attached connection's transport. Other attached sessions detach from their
+  old pairing when they detect a re-pair and try to reconnect with the newly saved pairing.
 
 Tests: `node --test test/remote-control/` (unit tests and loopback TLS tests) and
 `node --test test/remote-control/tls-proof.mjs` (real pi pairing against loopback, no model turns).
