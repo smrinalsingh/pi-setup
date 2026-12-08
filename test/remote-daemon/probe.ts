@@ -10,7 +10,7 @@ export default function (pi: any) {
 	});
 	pi.registerCommand('hosted-dialogs', { description:'Exercise all RPC dialogs', handler:async (_: string, c: any) => {
 		const results = [await c.ui.confirm('confirm?','test'),await c.ui.select('select?',['no']),await c.ui.input('input?'),await c.ui.editor('editor?','')];
-		record(results[0] === false && results.slice(1).every(x => x === undefined) ? 'all cancelled' : 'unexpected answer');
+		record(`dialog answers ${JSON.stringify(results)}`);
 	} });
 	pi.registerCommand('hosted-exit', { description:'Exercise a spontaneous clean exit', handler:async (_:string,c:any) => { c.shutdown(); } });
 }

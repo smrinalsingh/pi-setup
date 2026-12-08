@@ -9,7 +9,7 @@ type Any = any;
 export const REWIND_COMMANDS = new Set(["rewind", "fork", "versions", "navigate"]);
 export type RewindOp = "rewind" | "fork" | "versions" | "navigate";
 /** The ops the hidden command runs (they need pi's command context). */
-export type TreeOp = "rewind" | "fork" | "navigate";
+export type TreeOp = "rewind" | "fork" | "navigate" | "clone";
 
 /** The command the agent registers and invokes itself to reach pi's tree and fork functions (§16.2). */
 export const TREE_COMMAND = "rc-tree";
@@ -328,7 +328,7 @@ export function parseTreeArgs(args: string, token: string): TreeArgs | undefined
 	const parts = String(args ?? "").trim().split(/\s+/);
 	if (parts.length !== 4 || !token || parts[0] !== token) return undefined;
 	const [, op, seq, entryId] = parts;
-	if ((op !== "rewind" && op !== "fork" && op !== "navigate") || !/^\d{1,15}$/.test(seq) || !ENTRY_ID.test(entryId)) return undefined;
+	if ((op !== "rewind" && op !== "fork" && op !== "navigate" && op !== "clone") || !/^\d{1,15}$/.test(seq) || !ENTRY_ID.test(entryId)) return undefined;
 	return { op, seq: Number(seq), entryId };
 }
 

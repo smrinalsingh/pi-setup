@@ -1,7 +1,7 @@
 # `pi-rc`: starting pi sessions from the phone
 
 This file is the contract for the daemon. The hub's and the browser's side of the same feature is
-`DESIGN.md` §§13, 20 and 21 in the Pi Remote add-on (`homelab/ha-addons/pi_remote`). If code and this file disagree,
+`DESIGN.md` §§13, 20, 21 and 23 in the Pi Remote add-on (`homelab/ha-addons/pi_remote`). If code and this file disagree,
 fix one of them in the same change. Facts about pi 1.7.0 that it rests on, with file and line
 references, are in `~/projects/pi-remote-dev/research/daemon.md`.
 
@@ -23,8 +23,7 @@ Goals
   they do for an attached terminal session, through the existing `remote-control` extension.
 
 Non-goals (v1)
-- Answering a session's dialogs from the phone. A hosted session has no terminal, so a dialog is
-  cancelled at once and a note says so (§5). Answering is the first follow-up.
+- Rendering custom terminal screens on the phone. The four standard dialogs are supported (§5).
 - A literal `pi rc` subcommand: pi's command list is fixed and extensions cannot add to it. The command
   is `pi-rc`; the README gives a three-line shell function for anyone who wants to type `pi rc`.
 - Confining a session to its folder. Pi has no such boundary (§8).
@@ -122,10 +121,13 @@ free text to the daemon is a takeover search query. Prompts still go to the sess
   and sends no prompt of its own.
 - While it runs the daemon keeps the child's input open and reads its output and errors continuously
   (bounded buffers; nothing from them is logged except start, stop and failure lines).
-- Dialogs: a hosted session has nobody at a terminal. When pi asks one (`extension_ui_request` for
-  `select`, `confirm`, `input` or `editor`), the daemon answers at once with a cancellation, never with
-  an approval, and the session shows a note ("A dialog was cancelled: <title>"). The contract never
-  auto-approves anything.
+- Dialogs: the daemon forwards pi's `select`, `confirm`, `input`, and `editor` requests to the
+  session's `remote-control` extension on the inherited IPC pipe. The extension offers them through
+  its `/agent` connection and the daemon writes the first accepted answer as `extension_ui_response`.
+  Without an acknowledgement in 2 seconds (or before the session id is known), the daemon cancels
+  instead. Out-of-limit requests also cancel, with a note when the extension is available. Custom
+  screens and `/rc` dialogs are not offered. pi's timeout still applies; an individual signal-aborted
+  dialog has no RPC close record, so it can remain visible until expiry or the waiting span ends.
 - Project trust: the daemon never passes an approval flag. In a folder whose project settings pi has not
   been told to trust, pi runs without them, as it does for any headless run.
 - **Stop & send** in the composer stops the reply, not the process. After pi settles, the extension
@@ -214,7 +216,7 @@ legacy record-based commands still limit resume to sessions the daemon started:
   plain message saying what it tried and what fixes it. `pi-rc install` makes the same check and refuses
   at install time, so the service never fails at boot for this reason.
 - **Hosted sessions are marked.** The daemon sets `PI_RC_HOSTED=1` (with `PI_RC=1`) on its children. The
-  `remote-control` extension uses it to add the "A dialog was cancelled" note (§5).
+  `remote-control` extension uses it to enable the hosted dialog bridge on the inherited IPC pipe (§5).
 - **One daemon per pi setup.** `pi-rc serve` takes a kernel lock on the agent directory; a second one
   for the same directory refuses to start and names the first. The pid file beside it is information
   only and is never used to signal anything.

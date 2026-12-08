@@ -14,7 +14,7 @@ import { startHub, until } from './fake-hub.mjs';
 const repo = resolve(import.meta.dirname, '../..');
 // The pi shell launcher exports this again. Clear it at Node startup, before managed-install cleanup.
 const noManagedCleanup = '--import=data:text/javascript,delete%20process.env.PI_MANAGED_INSTALL_ROOT';
-test('real pi and foreground pi-rc: paired routes, capacity, cancelled dialogs, turn, reconnect, resume, shutdown and self-exit', async t => {
+test('real pi and foreground pi-rc: paired routes, capacity, answered dialogs, turn, reconnect, resume, shutdown and self-exit', async t => {
 	const root = mkdtempSync(join(tmpdir(), 'pi-rc-core-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const dir = join(root, 'agent'),
@@ -119,8 +119,16 @@ test('real pi and foreground pi-rc: paired routes, capacity, cancelled dialogs, 
 		assert.equal(agent.auth.session.cwd, folder);
 		assert.deepEqual((await d.cmd({ t: 'sessions', folder: f })).data.sessions, []);
 		assert.match((await d.cmd({ t: 'start', folder: f, resume: id })).error, /already hosted/);
+		assert.ok(agent.auth.session.caps.includes('dialogs'));
 		assert.equal((await agent.cmd({ t: 'prompt', text: '/hosted-dialogs' })).ok, true);
-		await until(() => probe().includes('all cancelled'), 'all four dialogs cancelled');
+		for (const [method, answer] of [['confirm', { confirmed: true }], ['select', { value: 'no' }],
+			['input', { value: '' }], ['editor', { value: 'line one\nline two' }]]) {
+			const { dialog } = await until(() => agent.frames.find(fr => fr.t === 'state' && fr.dialog?.method === method), `hosted ${method}`);
+			assert.equal((await agent.cmd({ t: 'dialog_answer', id: dialog.id, ...answer })).ok, true);
+			assert.equal((await agent.cmd({ t: 'dialog_answer', id: dialog.id, ...answer })).error, 'gone');
+		}
+		await until(() => probe().includes(`dialog answers ${JSON.stringify([true, 'no', '', 'line one\nline two'])}`), 'all four dialog results');
+		assert.ok(!agent.frames.some(fr => fr.item?.title === 'A dialog was cancelled'));
 		assert.equal(hub.turns(), 0);
 		assert.equal((await agent.cmd({ t: 'prompt', text: 'hosted-private-prompt' })).ok, true);
 		await until(() => agent.frames.find(fr => ['add', 'set'].includes(fr.t) && JSON.stringify(fr).includes('hosted-answer')), 'assistant response');

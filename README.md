@@ -117,11 +117,10 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   (rejected: pair again). A hub that is down only changes the footer; pi keeps working.
 - Credentials (device id and token) live in `~/.pi/agent/remote-control.json`, mode 0600, per machine.
   They are never printed and are not synced by this repo.
-- From the browser, slash commands behave as typed in the terminal, also while pi is working: extension
-  commands run at once, skills and prompt templates are expanded (and queued when pi is busy). `/compact`
-  and `/name` are handled by the agent. `/rc` itself and pi's interactive built-ins (`/model`, `/settings`,
-  `/resume`, `/new`, `/tree`, …) only work in the terminal; the browser gets "only works in the terminal".
-  Pairing, unpairing and auto-attach can therefore never be changed from the hub.
+- Extension slash commands run from the browser even while pi is working; skills and prompt templates
+  are expanded and queued when pi is busy. The panel opens its own controls for built-ins such as
+  `/model`, `/name`, `/tree`, and `/clone`; `/new` and `/resume` require a device daemon. `/rc`, `/settings`,
+  and other terminal-only commands cannot be sent from the hub.
 - With Pi Remote add-on 0.12.0 or later, the panel shows waiting steers and follow-ups (up to 20, with
   the full count). **Stop & send** stops the current reply and sends the waiting texts in order as one
   regular user message with the retained images that line up with the queue. **Images not resent** is
@@ -131,8 +130,10 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   briefly appear in the waiting list.
 - A browser prompt or subagent answer sent to pi counts as an owner message for the [Shells](#shells) turn
   budget. A refused prompt, `/compact` or `/name` does not reset it.
-- In RPC sessions hosted by `pi-rc`, the daemon cancels dialogs because there is no terminal. The hub
-  transcript shows “A dialog was cancelled” with the dialog title; the note does not start a turn.
+- The panel can answer standard extension dialogs (select, confirm, input, editor) in `pi-rc` hosted
+  sessions. In a pi **1.8.0** terminal session, the first answer from the panel or the terminal wins;
+  multiline editors are read-only in the panel. Custom terminal screens and `/rc` dialogs are not
+  offered.
 - Compaction from the browser answers as soon as it has started; the session shows "compacting" until it
   finishes (also for automatic compaction), and a failure appears in the transcript as "Compaction failed".
 - `/rc on` and `/rc` attach only interactive (TUI) and RPC sessions.

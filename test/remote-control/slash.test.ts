@@ -22,7 +22,9 @@ test("/name renames; without a name it is rejected", () => {
 });
 
 test("every terminal-only command is rejected with the contract's message", () => {
-	assert.equal(TERMINAL_ONLY.length, 21);
+	for (const name of ["thinking", "trust", "import", "bug", "llama", "debug", "arminsayshi", "dementedelves"]) {
+		assert.equal(terminalOnlyName(`/${name}`), name);
+	}
 	for (const { name } of TERMINAL_ONLY) assert.deepEqual(classifySlashPrompt(`/${name} x`), { kind: "reject", error: `/${name} only works in the terminal` });
 	assert.deepEqual(classifySlashPrompt("/scoped-models"), { kind: "reject", error: "/scoped-models only works in the terminal" });
 });
@@ -70,12 +72,13 @@ test("RUNS_WHILE_BUSY covers every pi command source (pinned by the e2e busy ste
 	assert.deepEqual(Object.keys(RUNS_WHILE_BUSY).sort(), ["extension", "prompt", "skill"]);
 });
 
-test("get_commands: pi's sources, builtin /compact and /name, terminal for every refused command, no name twice", () => {
+test("get_commands gives panel actions the builtin source and other refused commands the terminal source", () => {
 	const list = remoteCommandList([
 		{ name: "rc", description: "Pi Remote: attach this session to the hub", source: "extension" },
 		{ name: "review", description: "Review", source: "prompt" },
 		{ name: "skill:pdf", source: "skill" },
 		{ name: "compact", description: "an extension's compact", source: "extension" },
+		{ name: "thinking", description: "an extension's thinking", source: "extension" },
 		{ name: "review", description: "dup", source: "prompt" },
 		{ name: "rc:1", description: "a second rc", source: "extension" },
 	]);
@@ -88,11 +91,12 @@ test("get_commands: pi's sources, builtin /compact and /name, terminal for every
 	assert.equal(by.name.source, "builtin");
 	assert.deepEqual(by.rc, { name: "rc", description: "Pi Remote: attach this session to the hub", source: "terminal" });
 	assert.equal(by["rc:1"].source, "terminal");
-	for (const { name } of TERMINAL_ONLY) assert.equal(by[name].source, "terminal", name);
+	const builtin = ["compact", "name", "model", "thinking", "tree", "fork", "clone", "new", "resume", "quit", "session", "copy"];
+	for (const { name } of TERMINAL_ONLY) assert.equal(by[name].source, builtin.includes(name) ? "builtin" : "terminal", name);
 	for (const c of list) assert.ok(typeof c.description === "string");
 	// rc is listed even when pi does not list it.
 	assert.equal(remoteCommandList([]).find((c) => c.name === "rc")?.source, "terminal");
-	assert.deepEqual(REMOTE_BUILTINS.map((c) => c.name), ["compact", "name"]);
+	assert.deepEqual(REMOTE_BUILTINS.map((c) => c.name).sort(), builtin.sort());
 });
 
 test("the hidden rc-tree command (§16.2) is refused as a remote prompt in any form and never listed", () => {

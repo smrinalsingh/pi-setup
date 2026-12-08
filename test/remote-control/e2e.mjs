@@ -521,8 +521,10 @@ async function main() {
 			const names = cmds.data.commands.map((c) => c.name);
 			assert.equal(new Set(names).size, names.length, `no name twice: ${names}`);
 			const source = Object.fromEntries(cmds.data.commands.map((c) => [c.name, c.source]));
-			assert.deepEqual([source.compact, source.name], ["builtin", "builtin"]);
-			for (const n of ["rc", "model", "settings", "resume", "new", "tree", "fork", "clone", "login", "logout", "reload", "quit", "exit", "share", "export", "copy", "hotkeys", "changelog", "session", "scoped-models", "mcp"]) {
+			for (const n of ["compact", "name", "model", "thinking", "tree", "fork", "clone", "new", "resume", "quit", "session", "copy"]) {
+				assert.equal(source[n], "builtin", n);
+			}
+			for (const n of ["rc", "settings", "login", "logout", "reload", "exit", "share", "export", "hotkeys", "changelog", "scoped-models", "mcp", "trust", "import", "bug", "llama", "debug"]) {
 				assert.equal(source[n], "terminal", n);
 			}
 			assert.equal(source["rc-probe"], "extension");
@@ -553,7 +555,7 @@ async function main() {
 			assert.equal(unknown.ok, false);
 		});
 
-		await step("remote slash prompts: /name renames, /model is terminal-only", async () => {
+		await step("remote slash prompts: /name renames, the panel-only /model action does not dispatch as a prompt", async () => {
 			await takeOwnerPrompts(pi); // Discard earlier accepted prompts.
 			const n = await hub.cmd({ t: "prompt", text: "/name renamed by slash" });
 			assert.equal(n.ok, true);
@@ -851,7 +853,7 @@ async function main() {
 			assert.equal(hub.events.filter((e) => e.type === "socket-open").length, before, "a subagent child connected to the hub");
 		});
 
-		await step("resume without PI_RC re-attaches from the session's rc entry; hosted RPC cancellation adds one hub-only note", async () => {
+		await step("resume without PI_RC re-attaches from the session's rc entry; RPC without daemon IPC keeps native waiting only", async () => {
 			hub.mark();
 			const p = startPi({ agentDir, args: ["--session", sessionFile], env: { PI_RC_HOSTED: "1" }, answers: { confirm: false } });
 			const st = await p.request({ type: "get_state" });
@@ -865,10 +867,8 @@ async function main() {
 			await p.prompt("/rc unpair");
 			await hub.waitFor((f) => f.t === "state" && f.status === "waiting");
 			await hub.waitFor((f) => f.t === "state" && f.waiting === null && f.status === "idle");
-			const notes = hub.since().filter((f) => f.t === "add" && f.item.k === "note");
-			assert.deepEqual(notes.map(({ item: { sub, title, text } }) => ({ sub, title, text })), [
-				{ sub: "info", title: "A dialog was cancelled", text: "Unpair this device?" },
-			]);
+			assert.ok(!auth.session.caps.includes("dialogs"));
+			assert.ok(!hub.since().some(f => f.dialog || (f.t === "add" && f.item.title === "A dialog was cancelled")));
 			assert.ok(!p.records.slice(mark).some((r) => r.type === "agent_start"));
 			assert.ok(!readFileSync(sessionFile, "utf8").includes("A dialog was cancelled"));
 			await p.close();

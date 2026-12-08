@@ -1,14 +1,15 @@
-// Remote prompts that start with "/" and the `get_commands` list (DESIGN.md §6.3, §8.5). No pi imports.
+// Remote slash prompts and `get_commands` (DESIGN.md §§6.3, 8.5, 23.1). No pi imports.
 import { TREE_COMMAND } from "./rewind.ts";
 
 /**
  * Commands a remote prompt may never run. `rc` is here for security: pairing, unpairing and the auto-attach
  * setting must not be reachable from the hub, or control of one session would become control of the device.
- * The rest are pi built-ins that only exist in the interactive terminal.
+ * The rest cannot be dispatched as session prompts. Some have a separate panel action (REMOTE_BUILTINS).
  */
 export const TERMINAL_ONLY: { name: string; description: string }[] = [
 	{ name: "rc", description: "Pi Remote: attach, pair and settings" },
 	{ name: "model", description: "Select a model" },
+	{ name: "thinking", description: "Set thinking level" },
 	{ name: "settings", description: "Settings" },
 	{ name: "resume", description: "Resume another session" },
 	{ name: "new", description: "Start a new session" },
@@ -28,6 +29,13 @@ export const TERMINAL_ONLY: { name: string; description: string }[] = [
 	{ name: "session", description: "Session info" },
 	{ name: "scoped-models", description: "Choose the models to cycle through" },
 	{ name: "mcp", description: "MCP servers" },
+	{ name: "trust", description: "Save a project trust decision" },
+	{ name: "import", description: "Import a session file" },
+	{ name: "bug", description: "Report a bug to the Pi developers" },
+	{ name: "llama", description: "llama.cpp settings" },
+	{ name: "debug", description: "Show debug information" },
+	{ name: "arminsayshi", description: "Pi terminal command" },
+	{ name: "dementedelves", description: "Pi terminal command" },
 ];
 
 const TERMINAL_ONLY_NAMES = new Set(TERMINAL_ONLY.map((c) => c.name));
@@ -46,11 +54,13 @@ export function hiddenCommandName(text: string): string | undefined {
 	return HIDDEN_COMMANDS.has(name) ? name : undefined;
 }
 
-/** Built-ins the agent handles itself for remote prompts. */
+/** Built-ins the panel handles without forwarding the slash text (except /compact and /name with arguments). */
+const PANEL_ACTIONS = new Set(["model", "thinking", "tree", "fork", "clone", "new", "resume", "quit", "session", "copy"]);
 export const REMOTE_BUILTINS = [
-	{ name: "compact", description: "Compact the conversation context (optional instructions)", source: "builtin" },
-	{ name: "name", description: "Rename this session", source: "builtin" },
-];
+	{ name: "compact", description: "Compact the conversation context (optional instructions)" },
+	{ name: "name", description: "Rename this session" },
+	...TERMINAL_ONLY.filter(c => PANEL_ACTIONS.has(c.name)),
+].map(c => ({ ...c, source: "builtin" }));
 
 /**
  * Whether a known command of each `pi.getCommands()` source still does its job when sent while pi is busy.
@@ -102,8 +112,8 @@ export function classifySlashPrompt(text: string): SlashAction {
 export type CommandInfo = { name: string; description?: string; source: string };
 
 /**
- * `get_commands` (§6.3): pi's commands with their own source, then `builtin` for /compact and /name, then
- * `terminal` for every command a remote prompt refuses, whether or not pi lists it. Each name appears once.
+ * `get_commands`: pi's commands with their own source, then `builtin` for the panel's built-ins and
+ * `terminal` for commands with no panel action, whether or not pi lists them. Each name appears once.
  */
 export function remoteCommandList(piCommands: CommandInfo[]): { name: string; description: string; source: string }[] {
 	const out: { name: string; description: string; source: string }[] = [];
@@ -123,6 +133,7 @@ export function remoteCommandList(piCommands: CommandInfo[]): { name: string; de
 	}
 	for (const c of REMOTE_BUILTINS) out.push({ ...c });
 	for (const c of TERMINAL_ONLY) {
+		if (builtins.has(c.name)) continue;
 		out.push({ name: c.name, description: piDescriptions.get(c.name) ?? c.description, source: "terminal" });
 	}
 	return out;

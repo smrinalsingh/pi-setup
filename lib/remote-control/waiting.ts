@@ -3,18 +3,22 @@
 
 export type Waiting = { kind: string; title: string };
 
+// Two copies of /rc can run against the same pi UI. Neither may offer the other's own dialogs.
+const OWN_PANELS = Symbol.for("pi-setup.remote-control.own-panels.v1");
+const runState = globalThis as typeof globalThis & { [OWN_PANELS]?: number };
+
 export class WaitingTracker {
-	ownPanelOpen = false;
+	get ownPanelOpen() { return (runState[OWN_PANELS] ?? 0) > 0; }
 	/** The current prompt pair belongs to our panel; its end is swallowed too. */
 	ignoring = false;
 
 	/** Runs our own panel; prompts that start while it is open are not reported. */
 	async ownPanel<T>(run: () => Promise<T>): Promise<T> {
-		this.ownPanelOpen = true;
+		runState[OWN_PANELS] = (runState[OWN_PANELS] ?? 0) + 1;
 		try {
 			return await run();
 		} finally {
-			this.ownPanelOpen = false;
+			if (--runState[OWN_PANELS]! === 0) delete runState[OWN_PANELS];
 		}
 	}
 

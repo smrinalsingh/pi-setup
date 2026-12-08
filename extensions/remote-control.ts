@@ -15,9 +15,9 @@
  * Subagents (DESIGN.md §11): with a hub that lists the `subagents` feature, the runs this session delegated with
  * pi-subagents are reported as `subs` ops and can be steered, paused, resumed, stopped and read from the browser.
  *
- * Going back and branching (DESIGN.md §16): the `rewind`, `fork`, `versions` and `navigate` commands. pi's tree and
- * fork functions exist only in a command handler, so the agent invokes its own hidden `/rc-tree` command with a
- * per-instance random token; it is never listed for or accepted from the hub.
+ * Going back and branching (DESIGN.md §§16, 23.1): pi's tree and fork functions exist only in a command handler,
+ * so the agent invokes its own hidden `/rc-tree` command with a per-instance random token; it is never listed
+ * for or accepted from the hub.
  *
  * Credentials: <agentDir>/remote-control.json (0600). Nothing connects from the factory; sockets and
  * timers live between session_start (or a command) and session_shutdown.
@@ -49,8 +49,9 @@ import {
 import { staleDaemonWarning } from "../lib/remote-daemon/status.mjs";
 import { type ByeReason, HubConnection } from "../lib/remote-control/connection.ts";
 import { buildContextBreakdown } from "../lib/remote-control/context.ts";
+import { DialogTracker } from "../lib/remote-control/dialogs.ts";
 import { registerFileTool } from "../lib/remote-control/file-tool.ts";
-import { hostedDialogNote } from "../lib/remote-control/hosted-dialog.ts";
+import { HostedDialogs } from "../lib/remote-control/hosted-dialog.ts";
 import { requestPairing, requestUnpair } from "../lib/remote-control/hub-http.ts";
 import { contentText, firstUserText } from "../lib/remote-control/items.ts";
 import { modelRefusal, selectableModels } from "../lib/remote-control/models.ts";
@@ -124,6 +125,7 @@ import { agentsStatusLine, isActiveState } from "../lib/remote-control/subagent-
 import { NOT_AVAILABLE, Subagents } from "../lib/remote-control/subagents.ts";
 import { daemonRequest, moveError } from "../lib/remote-control/takeover-local.mjs";
 import { END_RECEIPT, MOVE_RECEIPT, RELEASE_GATE, SessionEnd, SessionMove, takeSession } from "../lib/remote-control/takeover.ts";
+import { wrapTerminalDialogs } from "../lib/remote-control/terminal-dialogs.ts";
 import { Transcript } from "../lib/remote-control/transcript.ts";
 import { WaitingTracker } from "../lib/remote-control/waiting.ts";
 
@@ -181,7 +183,7 @@ const unrefTimers = {
 const SUB_COMMANDS = new Set(["sub_steer", "sub_pause", "sub_stop", "sub_resume", "sub_get", "sub_answer"]);
 const PASSIVE_COMMANDS = new Set(["get_context", "get_models", "get_commands", "shell_get", "sub_get", "versions"]);
 
-/** How long a panel rewind, fork or navigate may take from the request to the end of pi's own call. */
+/** How long a panel tree operation may take from the request to the end of pi's own call. */
 const TREE_TIMEOUT_MS = 25_000;
 const TREE_TIMEOUT = "pi did not answer in time. Try again.";
 const TREE_CANCELLED = "Another extension cancelled this.";
@@ -190,11 +192,11 @@ const REPLIED = Symbol("replied");
 /** How long a forked request waits for the new session's instance to take it (§16.2). */
 const PARKED_FORK_MS = 10_000;
 
-/** A panel `rewind`, `fork` or `navigate` (§16.2), from the socket command to the end of pi's call. */
+/** A panel tree operation, from the socket command to the end of pi's call. */
 type TreeRequest = {
 	seq: number;
 	op: TreeOp;
-	/** The entry the command names (for `navigate` the version). */
+	/** The named entry (for `navigate` the version; for `clone` the current leaf). */
 	entryId: string;
 	conn: HubConnection;
 	gen: number;
@@ -220,14 +222,15 @@ type ParkedFork = {
 	gen: number;
 	/** Undefined when the request was already answered (timed out) or came on an earlier socket. */
 	reqId: unknown;
-	reply: MessageReply;
+	/** Branch reply. Clone has no reply data. */
+	reply?: MessageReply;
 	/** The old session was attached: the new one records the `/rc on` choice (a terminal `/fork` does not). */
 	attach: boolean;
 	timer: ReturnType<typeof setTimeout>;
 };
 const PARKED_FORKS_KEY = Symbol.for("pi-setup.remote-control.parked-forks.v1");
-const parkedForks = (): Map<string, ParkedFork> => {
-	const g = globalThis as typeof globalThis & { [PARKED_FORKS_KEY]?: Map<string, ParkedFork> };
+const parkedForks = (): Map<string | null, ParkedFork> => {
+	const g = globalThis as typeof globalThis & { [PARKED_FORKS_KEY]?: Map<string | null, ParkedFork> };
 	return (g[PARKED_FORKS_KEY] ??= new Map());
 };
 
@@ -272,6 +275,16 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	const activity = new Activity();
 	const pending = new PendingMessages();
 	const prompts = new WaitingTracker();
+	const dialogs = new DialogTracker(() => {
+		if (ready()) sendState({ dialog: dialogs.state });
+	});
+	let unwrapTerminalDialogs: (() => void) | undefined;
+	let hostedDialogs: HostedDialogs | undefined;
+	const onHostedDialog = (message: unknown) => hostedDialogs?.receive(message);
+	const onHostedDisconnect = () => {
+		hostedDialogs?.clear();
+		hostedDialogs = undefined;
+	};
 	let firstRunMessage = false;
 	let terminalQueue: StopQueue | undefined;
 	let clearingHostedQueue = false;
@@ -556,7 +569,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			const branch = c.sessionManager.getBranch();
 			if (!ready()) return transcript.markSeen(branch);
 			transcript.sendSnapshot(branch, altCounts(c.sessionManager.getEntries()));
-			sendState({ ...sessionState(c), ...pending.state() });
+			sendState({ ...sessionState(c), ...pending.state(), dialog: dialogs.state });
 		} catch (err) {
 			lastError = `snapshot failed: ${errText(err)}`;
 		}
@@ -604,10 +617,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				mode: c.mode,
 				// §16.1. `auth` goes out before `ready` names the hub's features, so this is always sent; a hub without
 				// `rewind` keeps only the session keys it knows.
-				caps: ["rewind", ...(supportsMove(c) ? ["move"] : []), ...(supportsTerminalControls(c) ? ["detach", "end"] : [])],
+				caps: ["rewind", ...(supportsMove(c) ? ["move"] : []), ...(supportsTerminalControls(c) ? ["detach", "end"] : []),
+					...(unwrapTerminalDialogs || hostedDialogs ? ["dialogs"] : [])],
 				...originField(c),
 			},
-			// The bounded pending list can still exceed auth's 64 KiB cap. Send it only after ready.
+			// The bounded pending list and a dialog can exceed auth's 64 KiB cap. Send them only after ready.
 			state: sessionState(c),
 		};
 	};
@@ -809,7 +823,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	const treeToken = randomBytes(24).toString("hex");
 	let treeSeq = 0;
 	/**
-	 * The one panel `rewind`, `fork` or `navigate` at a time. It is held until the operation has really settled:
+	 * The one panel tree operation at a time. It is held until the operation has really settled:
 	 * pi's call has returned (or the request was dropped before it ran) and the reply has gone out (or timed out).
 	 */
 	let treeOp: TreeRequest | undefined;
@@ -848,6 +862,17 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			saved: sessionSaved(c),
 		});
 	const treeCommandName = () => treeInvocationName(pi.getCommands() as CommandListing[], OWN_FILE, (a, b) => samePath(a, b, platform));
+
+	function cloneLeaf(c: ExtensionContext): string {
+		if (!handoffIdle(c) || c.hasPendingMessages() || activity.waiting || prompts.ownPanelOpen) throw new Error("busy");
+		const sm = c.sessionManager;
+		const leaf = sm.getLeafId();
+		// Setup entries advance pi's leaf but don't constitute a conversation or create a session file.
+		if (!leaf || (!sessionSaved(c) && !sm.getEntries().some(e => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant")))) {
+			throw new Error("empty");
+		}
+		return leaf;
+	}
 
 	/** Releases the operation once pi's call has settled and its reply has gone out; then the owed snapshot. */
 	function releaseTree(req: TreeRequest): void {
@@ -897,7 +922,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				if (req.state === "queued") req.state = "settled";
 				reject(new Error(TREE_TIMEOUT));
 			}, TREE_TIMEOUT_MS),
-			...(op === "fork" ? { fork: { calling: false, claimed: false, refused: false } } : {}),
+			...(op === "fork" || op === "clone" ? { fork: { calling: false, claimed: false, refused: false } } : {}),
 		};
 		req.timer.unref?.();
 		treeOp = req;
@@ -913,19 +938,16 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function treeHandler(req: TreeRequest, c: ExtensionCommandContext): Promise<object | typeof REPLIED> {
 		// Checked again: the state may have changed since the socket command, and in the terminal a fork that
 		// throws makes pi exit.
+		if (req.op === "clone") {
+			if (cloneLeaf(c) !== req.entryId) throw new Error("busy");
+			return forkTree(req, c, "at");
+		}
 		const check = checkFor(c, req.op, req.entryId);
 		if (!check.ok) throw new Error(check.error);
 		const sm = c.sessionManager;
 		if (req.op === "fork") {
-			if (!forkWritable(c)) throw new Error(REWIND_ERRORS.notWritable);
-			const fork = req.fork!;
-			fork.reply = messageReply(check.entry.message);
-			fork.calling = true;
-			const r = await c.fork(check.entry.id, { position: "before" });
-			if (r.cancelled) throw new Error(fork.refused ? REWIND_ERRORS.busy : TREE_CANCELLED);
-			// The session was replaced: the new instance answers (§16.2).
-			if (!disposed) throw new Error(TREE_CANCELLED);
-			return REPLIED;
+			req.fork!.reply = messageReply(check.entry.message);
+			return forkTree(req, c, "before");
 		}
 		const move = req.op === "rewind" ? rewindMove(check.entry, sm.getLeafId()) : navigateMove(check.target!);
 		if ("error" in move) throw new Error(move.error);
@@ -936,6 +958,17 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			throw new Error(REWIND_ERRORS.landedElsewhere);
 		}
 		return move.replyFrom ? messageReply(move.replyFrom.message) : {};
+	}
+
+	async function forkTree(req: TreeRequest, c: ExtensionCommandContext, position: "at" | "before"): Promise<typeof REPLIED> {
+		if (c.sessionManager.getSessionFile() && !forkWritable(c)) throw new Error(REWIND_ERRORS.notWritable);
+		const fork = req.fork!;
+		fork.calling = true;
+		const r = await c.fork(req.entryId, { position });
+		if (r.cancelled) throw new Error(fork.refused ? (req.op === "clone" ? "busy" : REWIND_ERRORS.busy) : TREE_CANCELLED);
+		// The session was replaced: the new instance answers (§16.2).
+		if (!disposed) throw new Error(TREE_CANCELLED);
+		return REPLIED;
 	}
 
 	async function rewindCommand(c: ExtensionContext, cmd: Any, via: CmdOrigin): Promise<object | typeof REPLIED> {
@@ -956,9 +989,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function runCmd(cmd: Any, via: CmdOrigin): Promise<object | typeof REPLIED> {
 		const c = ctx;
 		if (!c || disposed) throw new Error("session is closing");
-		// Passive transfers can finish while this session is waiting to Move or End.
+		// Passive transfers and dialog answers can finish while this session is waiting to Move or End.
 		if (cmd?.t === "file_stat") return transcript.statFile(cmd);
 		if (cmd?.t === "file_read") return transcript.readFileChunk(cmd, fileStore ? getAgentDir : undefined);
+		if (cmd?.t === "dialog_answer") return dialogs.answer(cmd);
 		if (cmd?.t === "detach" || cmd?.t === "end") {
 			if (!supportsTerminalControls(c)) throw new Error("not_available");
 			if (cmd.t === "detach") {
@@ -988,12 +1022,19 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		}
 		if (REWIND_COMMANDS.has(cmd?.t)) return rewindCommand(c, cmd, via);
 		switch (cmd?.t) {
+			case "clone": {
+				if (treeOp) throw new Error("busy");
+				const leaf = cloneLeaf(c);
+				const name = treeCommandName();
+				if (!name) throw new Error(REWIND_ERRORS.noCommand);
+				return startTree("clone", leaf, name, via);
+			}
 			case "shell_get":
 			case "shell_stop":
 			case "shell_background":
 				return shells.command(c.sessionManager, cmd);
 			case "prompt":
-				// §16.2: no prompt from the panel while a rewind, fork or navigate has not finished.
+				// §16.2: no prompt from the panel while a tree operation has not finished.
 				if (treeOp) throw new Error(REWIND_ERRORS.stillWorking);
 				return remotePrompt(c, cmd);
 			case "abort": {
@@ -1042,6 +1083,18 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("session_start", async (e, c) => {
 		ctx = c;
 		disposed = false;
+		if (supportsTerminalControls(c)) {
+			unwrapTerminalDialogs = wrapTerminalDialogs(VERSION, () => c.ui, dialogs, () => prompts.ownPanelOpen,
+				() => console.warn("Pi Remote: could not wrap pi's terminal dialogs; answer them in the terminal."));
+		} else if (hosted && c.mode === "rpc" && process.connected) {
+			hostedDialogs = new HostedDialogs(dialogs, message => {
+				if (!process.connected || !process.send) return false;
+				try { process.send(message, () => {}); return true; } catch { return false; }
+			}, () => prompts.ownPanelOpen, () => !!activity.waiting,
+				title => transcript.note("A dialog was cancelled", cleanHubText(title, 200)));
+			process.on("message", onHostedDialog);
+			process.once("disconnect", onHostedDisconnect);
+		}
 		if (platform !== "win32") {
 			// RPC in Pi 1.8 can answer a queued get_state while a requested shutdown is
 			// disposing. A hosted conflict must not be reported as a successful start.
@@ -1089,11 +1142,12 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			return undefined;
 		});
 		let parked: ParkedFork | undefined;
-		if (e.reason === "fork" && e.previousSessionFile) {
+		if (e.reason === "fork") {
 			// §16.1: the origin the old instance recorded, kept in this session (never in model context) and bound
-			// to it, since pi copies entries into later forks.
-			const origin = validOrigin(forkOrigins().get(e.previousSessionFile));
-			forkOrigins().delete(e.previousSessionFile);
+			// to it, since pi copies entries into later forks. An in-memory clone has no previous session file.
+			const oldFile = e.previousSessionFile ?? null;
+			const origin = oldFile ? validOrigin(forkOrigins().get(oldFile)) : undefined;
+			if (oldFile) forkOrigins().delete(oldFile);
 			if (origin) {
 				try {
 					pi.appendEntry(ORIGIN_ENTRY, { ...origin, forSession: c.sessionManager.getSessionId() } satisfies OriginRecord);
@@ -1101,8 +1155,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 					lastError = `could not record the fork origin: ${errText(err)}`;
 				}
 			}
-			parked = parkedForks().get(e.previousSessionFile);
-			parkedForks().delete(e.previousSessionFile);
+			parked = parkedForks().get(oldFile);
+			parkedForks().delete(oldFile);
 			if (parked) clearTimeout(parked.timer);
 		}
 		activity.running = !c.isIdle();
@@ -1132,7 +1186,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (parked) {
 			const p = parked;
 			if (p.reqId !== undefined && p.conn && p.conn.gen === p.gen) {
-				p.conn.send({ t: "reply", reqId: p.reqId, ok: true, data: { ...p.reply, sessionId: c.sessionManager.getSessionId() } });
+				p.conn.send({ t: "reply", reqId: p.reqId, ok: true, data: p.reply ? { ...p.reply, sessionId: c.sessionManager.getSessionId() } : {} });
 			}
 			void p.conn?.stop("shutdown");
 		}
@@ -1144,7 +1198,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const fork = req?.state === "running" ? req.fork : undefined;
 		// Any other fork while the panel's is under way, from the terminal or anywhere, is cancelled (§16.2).
 		if (fork?.claimed) return { cancel: true };
-		if (fork?.calling && e.entryId === req!.entryId && (e.position ?? "before") === "before") {
+		const position = req?.op === "clone" ? "at" : "before";
+		if (fork?.calling && e.entryId === req!.entryId && (e.position ?? "before") === position) {
 			fork.claimed = true;
 			// Checked again inside pi's own before-fork step: nothing may have started since it was asked for.
 			const refusal = forkAdmissionRefusal({
@@ -1155,7 +1210,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				lastInputAt,
 				lastSettledAt,
 			});
-			if (refusal) {
+			if (refusal || (req?.op === "clone" && (activity.waiting || prompts.ownPanelOpen || c.sessionManager.getLeafId() !== req.entryId))) {
 				fork.refused = true;
 				return { cancel: true };
 			}
@@ -1165,14 +1220,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	});
 
 	/** Hands a claimed panel fork to the new session's instance; answered with an error if none takes it in time. */
-	function parkFork(file: string, req: TreeRequest, cn: HubConnection | undefined): void {
+	function parkFork(file: string | null, req: TreeRequest, cn: HubConnection | undefined): void {
 		const answerable = !req.replied && !!cn && cn === req.conn && cn.gen === req.gen;
 		req.replied = true;
 		const parked: ParkedFork = {
 			conn: cn,
 			gen: cn?.gen ?? 0,
 			reqId: answerable ? req.reqId : undefined,
-			reply: req.fork?.reply ?? { text: "", images: [], imagesOmitted: 0 },
+			reply: req.fork?.reply,
 			attach: !!cn,
 			timer: setTimeout(() => {
 				if (parkedForks().get(file) !== parked) return;
@@ -1194,12 +1249,17 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		cancelQueuedTree();
 		// Only the panel's own (claimed) fork is answered, by the new instance once the new session exists.
 		const req = treeOp;
-		const file = c.sessionManager.getSessionFile();
-		const forked = e.reason === "fork" && !!file && !!req?.fork?.claimed && !req.fork.refused;
-		if (forked) parkFork(file!, req!, cn);
+		const file = c.sessionManager.getSessionFile() ?? null;
+		const forked = e.reason === "fork" && !!req?.fork?.claimed && !req.fork.refused;
+		if (forked) parkFork(file, req!, cn);
 		move.cancel("not_available");
 		end.cancel();
 		process.off("message", onReleaseRequest);
+		process.off("message", onHostedDialog);
+		process.off("disconnect", onHostedDisconnect);
+		onHostedDisconnect();
+		unwrapTerminalDialogs?.();
+		unwrapTerminalDialogs = undefined;
 		unsubscribeHandoffInput?.();
 		unsubscribeHandoffInput = undefined;
 		if (terminalExitReceipt) process.stdout.write(`\n${terminalExitReceipt}\n`); // Normal TUI shutdown has restored the terminal.
@@ -1240,6 +1300,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		ctx = c;
 		activity.compactionEnd();
+		if (!activity.waiting) hostedDialogs?.clear();
 		// The snapshot's full state carries the restored status.
 		sendSnapshot();
 	});
@@ -1254,6 +1315,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("session_tree", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
+		if (!activity.waiting) hostedDialogs?.clear();
 		transcript.branchChanged();
 		// During a panel operation the snapshot follows its reply (§16.2).
 		if (treeOp) snapshotOwed = true;
@@ -1272,6 +1334,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		ctx = c;
 		lastSettledAt = Date.now();
+		if (!activity.waiting) hostedDialogs?.clear();
 		const queue = pending.reconcile(c.hasPendingMessages());
 		const fields = activity.agentSettled();
 		transcript.settled();
@@ -1328,8 +1391,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("ui_prompt_end", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
-		const note = hostedDialogNote(process.env.PI_RC_HOSTED, c.mode, activity.waiting);
-		if (note) transcript.note(note.title, note.text);
+		hostedDialogs?.clear();
 		if (prompts.end()) sendState(activity.promptEnd());
 	});
 	pi.on("model_select", (_e, c) => {
@@ -1491,7 +1553,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function unpair(c: ExtensionCommandContext): Promise<void> {
 		const cfg = readConfig();
 		if (!isPaired(cfg)) return c.ui.notify("Pi Remote: this device is not paired.", "info");
-		const ok = await c.ui.confirm("Unpair this device?", `Forget the Pi Remote credentials for ${hubLabel(cfg)}.`);
+		const ok = await prompts.ownPanel(() => c.ui.confirm("Unpair this device?", `Forget the Pi Remote credentials for ${hubLabel(cfg)}.`));
 		if (!ok) return;
 		// Detach first so the hub's 4403 for our own socket does not read as a revocation.
 		await detach("off");
@@ -1587,7 +1649,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				const cfg = readConfig();
 				if (!isPaired(cfg)) {
 					if (!cfg.hubUrl) throw new Error(NEED_HUB);
-					const code = await c.ui.input("Pi Remote pairing code (Home Assistant → Pi → Devices → Add device)", "XXXX-XXXX");
+					const code = await prompts.ownPanel(() => c.ui.input("Pi Remote pairing code (Home Assistant → Pi → Devices → Add device)", "XXXX-XXXX"));
 					if (code?.trim()) await pair(c, undefined, code);
 					return;
 				}
@@ -1640,7 +1702,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 							if (handoffBlocked(c) || await subagentsRunning()) throw new Error("blocked");
 						},
 						request: daemonRequest,
-						pick: choices => c.ui.select("Take a session from pi-rc", choices),
+						pick: choices => prompts.ownPanel(() => c.ui.select("Take a session from pi-rc", choices)),
 						switchSession: file => c.switchSession(file),
 					});
 				} finally { taking = false; }
