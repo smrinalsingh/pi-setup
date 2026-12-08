@@ -7,6 +7,7 @@
 // `hub.requests`, so tests can prove the agent sends neither an Origin nor another content type.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { Server as HttpsServer } from "node:https";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const normCode = (c) => String(c ?? "").toUpperCase().replace(/[\s-]/g, "");
@@ -164,7 +165,8 @@ class Peer {
  * hub.frames: every JSON frame received from any agent, in order. hub.waitFor(pred, ms) resolves with the
  * first frame matching pred (searching from hub.mark(), i.e. frames since the last mark).
  */
-export async function startFakeHub({ port = 0, name = "Test Hub", codes = [], devices = new Map(), authTimeoutMs = 5000, features = ["shells", "files"] } = {}) {
+export async function startFakeHub({ port = 0, name = "Test Hub", codes = [], devices = new Map(), authTimeoutMs = 5000,
+	features = ["shells", "files"], serverFor = createServer } = {}) {
 	const hub = {
 		name,
 		features,
@@ -206,7 +208,7 @@ export async function startFakeHub({ port = 0, name = "Test Hub", codes = [], de
 		hub.notify();
 	};
 
-	const server = createServer(async (req, res) => {
+	const server = serverFor(async (req, res) => {
 		const url = new URL(req.url, "http://x");
 		record(req, "http");
 		if (req.headers.origin !== undefined) return json(res, 403, { error: "forbidden" });
@@ -267,7 +269,7 @@ export async function startFakeHub({ port = 0, name = "Test Hub", codes = [], de
 
 	await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
 	hub.port = server.address().port;
-	hub.url = `http://127.0.0.1:${hub.port}`;
+	hub.url = `${server instanceof HttpsServer ? "https" : "http"}://127.0.0.1:${hub.port}`;
 
 	/** Frames since the last mark(). */
 	hub.mark = () => (hub.cursor = hub.frames.length);

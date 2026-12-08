@@ -41,6 +41,7 @@ import {
 	loadConfig,
 	normalizeHubUrl,
 	normalizePairingCode,
+	type HubUrl,
 	type PairedConfig,
 	type RcConfig,
 	saveConfig,
@@ -53,6 +54,7 @@ import { DialogTracker } from "../lib/remote-control/dialogs.ts";
 import { registerFileTool } from "../lib/remote-control/file-tool.ts";
 import { HostedDialogs } from "../lib/remote-control/hosted-dialog.ts";
 import { requestPairing, requestUnpair } from "../lib/remote-control/hub-http.ts";
+import { HubPinMismatchError } from "../lib/remote-control/hub-tls.ts";
 import { contentText, firstUserText } from "../lib/remote-control/items.ts";
 import { modelRefusal, selectableModels } from "../lib/remote-control/models.ts";
 import { LiveSession } from "../lib/remote-control/live-session.ts";
@@ -639,9 +641,9 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 
 	function attach(cfg: PairedConfig): void {
 		if (attached() || runState[REMOTE_DETACH_KEY]) return;
-		let url: string;
+		let hub: HubUrl;
 		try {
-			url = normalizeHubUrl(cfg.hubUrl).ws;
+			hub = normalizeHubUrl(cfg.hubUrl, cfg.hubPin);
 		} catch (err) {
 			lastError = errText(err);
 			notify(`Pi Remote: ${lastError}`, "error");
@@ -651,11 +653,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		viewers = 0;
 		notifiedFatal = false;
 		const shouldSendSeen = createSeenGate(() => performance.now());
+		let lastPinWarning: string | undefined;
 		const c: HubConnection = new HubConnection({
-			url,
+			url: hub.ws,
+			hubPin: hub.hubPin,
 			auth: () => buildAuth(cfg),
 			onReady: (msg) => {
 				if (conn !== c) return;
+				lastPinWarning = undefined;
 				const name = cleanHubText((msg.hub as { name?: unknown } | undefined)?.name, 100);
 				if (name) hubName = name;
 				viewers = Math.max(0, Number(msg.viewers) || 0);
@@ -683,6 +688,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				if (conn !== c) return;
 				state = s;
 				if (c.lastError) lastError = c.lastError;
+				if (c.pinError && c.pinError.message !== lastPinWarning) {
+					lastPinWarning = c.pinError.message;
+					notify(`Pi Remote: ${lastPinWarning}`, "warning");
+				}
 				if (s !== "connected") {
 					transcript.negotiateFiles(undefined);
 					connectedAt = undefined;
@@ -1498,6 +1507,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			state,
 			hubName: hubName ?? cfg.hubName,
 			hubUrl: cfg.hubUrl,
+			hubPin: cfg.hubPin,
 			deviceName: cfg.deviceName,
 			deviceId: cfg.deviceId,
 			title: c ? titleOf(c) : "?",
@@ -1524,13 +1534,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (!rawUrl) throw new Error(NEED_HUB);
 		const code = normalizePairingCode(codeArg);
 		if (!code) throw new Error(`"${codeArg}" is not a pairing code (8 characters, like K7QF-3MXD)`);
-		const hub = normalizeHubUrl(rawUrl);
+		const hub = normalizeHubUrl(rawUrl, urlArg === undefined ? cfg.hubPin : undefined);
 		const deviceName = hostname();
-		const paired = await requestPairing(hub.base, { code, name: deviceName, platform, user: userName(platform), piVersion: VERSION });
+		const paired = await requestPairing(hub, { code, name: deviceName, platform, user: userName(platform), piVersion: VERSION });
 		if (conn) await detach("off");
 		const next: PairedConfig = {
 			version: 1,
 			hubUrl: hub.base,
+			hubPin: hub.hubPin,
 			hubName: paired.hubName,
 			deviceId: paired.deviceId,
 			deviceName,
@@ -1558,18 +1569,21 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		// Detach first so the hub's 4403 for our own socket does not read as a revocation.
 		await detach("off");
 		let revoked = false;
+		let pinWarning: string | undefined;
 		try {
-			revoked = await requestUnpair(normalizeHubUrl(cfg.hubUrl).base, { deviceId: cfg.deviceId, token: cfg.token });
-		} catch {}
+			revoked = await requestUnpair(normalizeHubUrl(cfg.hubUrl, cfg.hubPin), { deviceId: cfg.deviceId, token: cfg.token });
+		} catch (err) {
+			if (err instanceof HubPinMismatchError) pinWarning = err.message;
+		}
 		saveConfig(configFile(), withoutCredentials(cfg));
 		if (fileToolRegistered) pi.setActiveTools(pi.getActiveTools().filter(name => name !== "send_file"));
 		hubName = undefined;
-		lastError = undefined;
+		lastError = pinWarning;
 		c.ui.notify(
 			revoked
 				? "Pi Remote: device unpaired and local credentials deleted."
-				: "Pi Remote: local credentials deleted. The hub could not confirm; remove the device in Home Assistant → Pi → Devices.",
-			"info",
+				: `Pi Remote: local credentials deleted. ${pinWarning ? `${pinWarning} ` : ""}The hub could not confirm; remove the device in Home Assistant → Pi → Devices.`,
+			pinWarning ? "warning" : "info",
 		);
 	}
 

@@ -4,10 +4,12 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname } from "node:path";
 
 export const CONFIG_FILE = "remote-control.json";
+export const HUB_PIN_REQUIRED = "add the #sha256/… part from Add device";
 
 export type RcConfig = {
 	version: 1;
 	hubUrl?: string;
+	hubPin?: string;
 	hubName?: string;
 	deviceId?: string;
 	deviceName?: string;
@@ -22,6 +24,11 @@ export const emptyConfig = (): RcConfig => ({ version: 1, autoEnable: false });
 
 export const isPaired = (cfg: RcConfig | undefined): cfg is PairedConfig => !!(cfg?.hubUrl && cfg.deviceId && cfg.token);
 
+type PairingIdentity = Pick<PairedConfig, "hubUrl" | "hubPin" | "deviceId" | "token">;
+export function samePairing(a: PairingIdentity | undefined, b: PairingIdentity | undefined): boolean {
+	return !!a && !!b && a.hubUrl === b.hubUrl && a.hubPin === b.hubPin && a.deviceId === b.deviceId && a.token === b.token;
+}
+
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 /** Lenient parse: unknown or mistyped fields are dropped. Throws on invalid JSON. */
@@ -29,7 +36,7 @@ export function parseConfig(text: string): RcConfig {
 	const raw = JSON.parse(text);
 	const cfg = emptyConfig();
 	if (!raw || typeof raw !== "object") return cfg;
-	for (const k of ["hubUrl", "hubName", "deviceId", "deviceName", "token"] as const) {
+	for (const k of ["hubUrl", "hubPin", "hubName", "deviceId", "deviceName", "token"] as const) {
 		const v = str(raw[k]);
 		if (v) cfg[k] = v;
 	}
@@ -40,7 +47,7 @@ export function parseConfig(text: string): RcConfig {
 
 export function serializeConfig(cfg: RcConfig): string {
 	const out: Record<string, unknown> = { version: 1 };
-	for (const k of ["hubUrl", "hubName", "deviceId", "deviceName", "token", "pairedAt"] as const) if (cfg[k] !== undefined) out[k] = cfg[k];
+	for (const k of ["hubUrl", "hubPin", "hubName", "deviceId", "deviceName", "token", "pairedAt"] as const) if (cfg[k] !== undefined) out[k] = cfg[k];
 	out.autoEnable = cfg.autoEnable;
 	return JSON.stringify(out, null, 2) + "\n";
 }
@@ -76,15 +83,23 @@ export function saveConfig(file: string, cfg: RcConfig): void {
 	}
 }
 
-/** Drops the device credentials, keeps hubUrl (the default for the next /rc pair) and autoEnable. */
+/** Drops credentials but keeps the hub address and its pin for the next `/rc pair <code>`. */
 export function withoutCredentials(cfg: RcConfig): RcConfig {
-	return { version: 1, ...(cfg.hubUrl ? { hubUrl: cfg.hubUrl } : {}), autoEnable: cfg.autoEnable };
+	return { version: 1, ...(cfg.hubUrl ? { hubUrl: cfg.hubUrl } : {}), ...(cfg.hubPin ? { hubPin: cfg.hubPin } : {}), autoEnable: cfg.autoEnable };
 }
 
-export type HubUrl = { base: string; ws: string };
+export type HubUrl = { base: string; ws: string; hubPin?: string };
 
-/** `http://host:port[/]` → base without trailing slash and `ws://host:port/agent`; https → wss. Throws on anything else. */
-export function normalizeHubUrl(input: string): HubUrl {
+/** Accept only the canonical, unpadded base64url encoding of a 32-byte SHA-256 digest. */
+export function parseHubPin(pin: unknown): Buffer | undefined {
+	if (typeof pin !== "string" || pin.length !== 50 || !/^sha256\/[A-Za-z0-9_-]{43}$/.test(pin)) return;
+	const b64 = pin.slice(7);
+	const bytes = Buffer.from(b64, "base64url");
+	if (bytes.toString("base64url") === b64) return bytes;
+}
+
+/** Pairing supplies the pin in the fragment; saved pairings supply it separately. */
+export function normalizeHubUrl(input: string, savedPin?: string): HubUrl {
 	let s = String(input ?? "").trim();
 	if (!s) throw new Error("hub URL is empty");
 	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `http://${s}`;
@@ -95,9 +110,29 @@ export function normalizeHubUrl(input: string): HubUrl {
 		throw new Error(`invalid hub URL: ${input}`);
 	}
 	if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`hub URL must be http:// or https://: ${input}`);
+	const fragment = s.indexOf("#");
+	const https = u.protocol === "https:";
+	const hubPin = fragment < 0 ? savedPin : s.slice(fragment + 1);
+	if (https) {
+		if (hubPin === undefined) throw new Error(`https:// requires a pinned hub key; ${HUB_PIN_REQUIRED}`);
+		if (!parseHubPin(hubPin) || (fragment >= 0 && savedPin !== undefined)) {
+			throw new Error(`invalid hub TLS pin; ${HUB_PIN_REQUIRED}`);
+		}
+	} else if (hubPin !== undefined) {
+		throw new Error("hub URL fragments and TLS pins are only allowed with https://");
+	}
 	const path = u.pathname.replace(/\/+$/, "");
 	const base = `${u.protocol}//${u.host}${path}`;
-	return { base, ws: `${u.protocol === "https:" ? "wss:" : "ws:"}//${u.host}${path}/agent` };
+	return { base, ws: `${https ? "wss:" : "ws:"}//${u.host}${path}/agent`, ...(hubPin ? { hubPin } : {}) };
+}
+
+export function hubTransportLabel(hubUrl: string, hubPin?: string): string {
+	try {
+		const hub = normalizeHubUrl(hubUrl, hubPin);
+		return hub.hubPin ? `TLS, pinned ${hub.hubPin.slice(0, 15)}…` : "plain HTTP (LAN)";
+	} catch {
+		return "invalid hub pairing (pair again with /rc pair)";
+	}
 }
 
 const CODE_ALPHABET = /^[ABCDEFGHJKMNPQRSTVWXYZ23456789]{8}$/;

@@ -237,7 +237,7 @@ function fakeSocket(t) {
 
 function win32Session(t, entries, configure = () => {}) {
 	const dir = agent(t, false);
-	writeFileSync(join(dir, "remote-control.json"), JSON.stringify({ hubUrl: "https://hub.example", deviceId: "d_1", token: "fixture", autoEnable: true }));
+	writeFileSync(join(dir, "remote-control.json"), JSON.stringify({ hubUrl: "http://hub.example", deviceId: "d_1", token: "fixture", autoEnable: true }));
 	const wire = fakeSocket(t);
 	const api = fakePi();
 	api.pi.getFlag = () => true;
@@ -366,7 +366,7 @@ test("remote-control first pairing requires a URL and makes no request without i
 test("remote-control code-only re-pair uses the stored hub URL and keeps auto-enable", async (t) => {
 	const dir = agent(t, false);
 	const file = join(dir, "remote-control.json");
-	writeFileSync(file, JSON.stringify({ version: 1, hubUrl: "https://hub.example/pi", deviceId: "d_old", token: "fixture-old", autoEnable: true }));
+	writeFileSync(file, JSON.stringify({ version: 1, hubUrl: "http://hub.example/pi", deviceId: "d_old", token: "fixture-old", autoEnable: true }));
 	const fetch = t.mock.method(globalThis, "fetch", () => Response.json({ deviceId: "d_new", token: "fixture-new" }));
 	const { pi, commands } = fakePi();
 	const { ctx } = fakeContext();
@@ -375,10 +375,10 @@ test("remote-control code-only re-pair uses the stored hub URL and keeps auto-en
 	await commands.get("rc")("pair K7QF-3MXD", ctx);
 	assert.equal(fetch.mock.callCount(), 1);
 	const [url, req] = fetch.mock.calls[0].arguments;
-	assert.equal(url, "https://hub.example/pi/pair");
+	assert.equal(url, "http://hub.example/pi/pair");
 	assert.equal(JSON.parse(req.body).code, "K7QF-3MXD");
 	const { hubUrl, deviceId, autoEnable, token } = JSON.parse(readFileSync(file, "utf8"));
-	assert.deepEqual({ hubUrl, deviceId, autoEnable, token }, { hubUrl: "https://hub.example/pi", deviceId: "d_new", autoEnable: true, token: "fixture-new" });
+	assert.deepEqual({ hubUrl, deviceId, autoEnable, token }, { hubUrl: "http://hub.example/pi", deviceId: "d_new", autoEnable: true, token: "fixture-new" });
 });
 
 test("setup-check remediation quotes native paths for PowerShell or Bash", () => {

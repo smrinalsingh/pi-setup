@@ -9,6 +9,7 @@ import { CONFIG_FILE, saveConfig } from '../../lib/remote-control/config.ts';
 import { markerDirectory, markerPath, privateDirectory } from '../../lib/remote-control/takeover-local.mjs';
 import { saveDaemonConfig } from '../../lib/remote-daemon/storage.mjs';
 import { AUTH_LIMIT, FRAME_LIMIT } from '../../lib/remote-daemon/wire.mjs';
+import { tlsFixture, tlsSkip } from '../remote-control/tls-fixture.mjs';
 import { startHub, until } from './fake-hub.mjs';
 import { forkingPi, runtimeSandbox } from './runtime-sandbox.mjs';
 
@@ -45,6 +46,24 @@ for (const initial of ['missing', 'not private', 'oversized']) test(`serve: ${in
 		s.pair(hub.url);
 		const d = await hub.peer('/daemon');
 		assert.ok((await d.cmd({ t: 'sessions', folder: d.auth.folders[0].id })).ok);
+	} finally { await daemon.stop(); }
+});
+
+test('serve: wrong TLS pin sends no bytes; changing only the saved pin connects the daemon', { skip: tlsSkip }, async t => {
+	const s = runtimeSandbox(t);
+	const tls = tlsFixture(t, 'TLSv1.2');
+	const hub = await startHub(0, 'secret-local-only', tls.serverFor); t.after(() => hub.stop());
+	s.pair(hub.url, tls.wrongPin);
+	const daemon = launch(s);
+	try {
+		await until(() => daemon.log().includes(tls.mismatch), 'daemon pin mismatch');
+		assert.equal((await tls.closedConnection(0)).bytes, 0, 'no GET /daemon bytes with a wrong pin');
+		assert.equal(hub.peers.length, 0);
+		s.pair(hub.url, tls.pin);
+		const peer = await hub.peer('/daemon');
+		assert.equal(peer.auth.role, 'daemon');
+		assert.ok((await peer.cmd({ t: 'sessions', folder: peer.auth.folders[0].id })).ok);
+		assert.ok(tls.connections.at(-1).bytes > 0, 'the pinned connection carries the upgrade and auth');
 	} finally { await daemon.stop(); }
 });
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUTH_LIMIT, FRAME_LIMIT, ServerFrames, validHubEnvelope } from '../../lib/remote-daemon/wire.mjs';
+import { ServerFrames } from '../../lib/remote-control/websocket-frames.mjs';
+import { AUTH_LIMIT, FRAME_LIMIT, validHubEnvelope } from '../../lib/remote-daemon/wire.mjs';
 
 const frame = (opcode, data, fin = true) => Buffer.concat([Buffer.from([(fin ? 128 : 0) | opcode, data.length]), Buffer.from(data)]);
 function bigHeader(n, op = 1) {

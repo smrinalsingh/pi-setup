@@ -1,7 +1,7 @@
 # `pi-rc`: starting pi sessions from the phone
 
 This file is the contract for the daemon. The hub's and the browser's side of the same feature is
-`DESIGN.md` §§13, 20, 21 and 23 in the Pi Remote add-on (`homelab/ha-addons/pi_remote`). If code and this file disagree,
+`DESIGN.md` §§13, 20, 21, 23 and 24 in the Pi Remote add-on (`homelab/ha-addons/pi_remote`). If code and this file disagree,
 fix one of them in the same change. Facts about pi 1.7.0 that it rests on, with file and line
 references, are in `~/projects/pi-remote-dev/research/daemon.md`.
 
@@ -27,7 +27,7 @@ Non-goals (v1)
 - A literal `pi rc` subcommand: pi's command list is fixed and extensions cannot add to it. The command
   is `pi-rc`; the README gives a three-line shell function for anyone who wants to type `pi rc`.
 - Confining a session to its folder. Pi has no such boundary (§8).
-- macOS and Windows services, TLS on the agent port.
+- macOS and Windows services.
 
 ## 2. Parts
 
@@ -45,10 +45,10 @@ a crash takes down one session and not the daemon or its siblings.
 
 | Command | Does |
 |---|---|
-| `pi-rc install <folder>…` | Needs the machine to be paired already (`/rc pair`). Writes the config, installs and starts the user service, turns lingering on for this user (and prints the one `sudo` command if the system refuses). Prints what it did and what the panel can now do. |
+| `pi-rc install <folder>…` | Needs the machine to be paired already (`/rc pair` with pinned HTTPS or plain HTTP). Writes the config, installs and starts the user service, turns lingering on for this user (and prints the one `sudo` command if the system refuses). Prints what it did and what the panel can now do. |
 | `pi-rc folders add\|remove\|list` | Edits or lists the configured roots; the running daemon picks up changes. |
 | `pi-rc takeover on\|off` | Allow or disallow discovery and reopening of saved sessions inside the roots and moving sessions to and from the daemon (§12). Off by default. |
-| `pi-rc status` | Service state, hub connection, roots, hosted sessions, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
+| `pi-rc status` | Service state, hub connection and transport (TLS with an abbreviated pin, or plain HTTP), roots, hosted sessions, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
 | `pi-rc restart` / `pi-rc uninstall` | Restart after an update; or stop, disable and remove the service and config (hosted sessions end; their files stay). |
 | `pi-rc serve` | The foreground daemon. What the service runs; also the way to try it without installing. |
 
@@ -68,7 +68,8 @@ a crash takes down one session and not the daemon or its siblings.
 
 ## 4. Daemon ⇄ hub (agent listener, `GET /daemon`)
 
-Same port, same close codes and limits as `/agent` (§3.2, §6.2), same reconnect and ping rules (§8.4).
+Uses the same paired hub address as `/agent` (TLS on 8378 or plain HTTP on 8377 by default), the same
+close codes (§6.2), and the same reconnect and ping rules (§8.4).
 
 First frame, within 5 s:
 
@@ -190,10 +191,12 @@ legacy record-based commands still limit resume to sessions the daemon started:
   containment needs a separate account, container or VM; that is out of scope and the README says so.
 - The daemon runs no command of its own choosing and takes none from the hub (§4). A hub that is
   compromised gains what a Home Assistant admin has, no more.
-- Transport is unchanged from §3: plain `ws://` to the hub on the LAN or VPN, the device token in the
-  first frame. An attacker on the LAN who can read or redirect that traffic can already drive attached
-  sessions; with a daemon installed he could also start one. TLS on the agent port is the fix for both
-  and is a separate piece of work; until then a machine on an untrusted network should not run `pi-rc`.
+- Use the TLS pairing command from Add device (`https://host:8378#sha256/…`) on untrusted networks.
+  The daemon shares the agent's saved `hubPin` and verifies the leaf certificate's public key on every
+  connection before sending the WebSocket upgrade or the device token. A key mismatch is logged and
+  backed off like an unreachable hub. If the hub key was reset, pair again with a new code and the full
+  command. Plain HTTP is still available on a trusted LAN or VPN; anyone who can read or redirect that
+  traffic can obtain the device token and drive or start sessions.
 - Notification replies (§12.5), MQTT and anything else that is not a browser behind Home Assistant's
   admin login can never cause a `start`.
 - Capacity (default 4, at most 16), the 32 root and 200 record limits, the bounded takeover scan and

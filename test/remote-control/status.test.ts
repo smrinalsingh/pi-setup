@@ -100,6 +100,7 @@ test("/rc status text has every field and no token", () => {
 		[
 			"Remote control: connected",
 			"Hub: Home (http://192.0.2.10:8377)",
+			"Hub transport: plain HTTP (LAN)",
 			"Device: test-machine (d_ab12cd34ef56)",
 			"Session: Fix the flaky test (0199)",
 			"Viewers: 1",
@@ -118,6 +119,15 @@ test("/rc status text has every field and no token", () => {
 	assert.equal(oneLineStatus(info), "rc: connected to Home, 1 viewer");
 	assert.equal(oneLineStatus({ ...info, viewers: 2 }), "rc: connected to Home, 2 viewers");
 	assert.equal(oneLineStatus({ ...info, state: "retrying", lastError: "x" }), "rc: reconnecting (last error: x)");
+});
+
+test("/rc status reports pinned TLS without printing the full pin", () => {
+	const hubUrl = "https://hub.example:8378";
+	const hubPin = `sha256/${"A".repeat(43)}`;
+	const status = formatStatus({ ...info, hubUrl, hubPin });
+	assert.match(status, /^Hub transport: TLS, pinned sha256\/AAAAAAAA…$/m);
+	assert.ok(!status.includes(hubPin));
+	assert.match(formatStatus({ ...info, hubUrl }), /invalid hub pairing/);
 });
 
 test("formatDuration", () => {
@@ -146,7 +156,7 @@ test("/rc status and the one-line status show hub-supplied strings without contr
 	};
 	const out = formatStatus({ ...evil, agents: "Agents: \u001b!\u202e" });
 	assert.ok(!/[\x00-\x08\x0b-\x1f\x7f\u202e]/.test(out), JSON.stringify(out));
-	assert.equal(out.split("\n").length, 9, "no extra lines from a hub string");
+	assert.equal(out.split("\n").length, 10, "no extra lines from a hub string");
 	assert.match(out, /^Hub: Ho\[31mme \(/m);
 	assert.match(out, /^Session: titlenext \(/m);
 	assert.match(out, /^Last error: connection closed \(1011 \[2Jbye\)$/m);

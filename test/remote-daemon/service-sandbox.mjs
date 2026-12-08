@@ -34,7 +34,7 @@ export function sandbox(t, { realPi } = {}) {
 	}
 	const unit = join(env.XDG_CONFIG_HOME, 'systemd/user/pi-rc.service');
 	const config = join(dir, 'remote-daemon.json');
-	const pair = (url = 'http://127.0.0.1:1') => saveConfig(join(dir, 'remote-control.json'), { version: 1, autoEnable: false, hubUrl: url, deviceId: 'd_local', token: 'secret-local-only' });
+	const pair = (url = 'http://127.0.0.1:1', hubPin) => saveConfig(join(dir, 'remote-control.json'), { version: 1, autoEnable: false, hubUrl: url, hubPin, deviceId: 'd_local', token: 'secret-local-only' });
 	function run(args, { input = '', ok = true } = {}) {
 		const r = spawnSync(launcher, args, { cwd: root, env, input, encoding: 'utf8', timeout: 22000 });
 		if (r.error) throw r.error;

@@ -11,8 +11,10 @@ import {
 	normalizeHubUrl,
 	normalizePairingCode,
 	parseConfig,
+	parseHubPin,
 	type RcConfig,
 	saveConfig,
+	serializeConfig,
 	withoutCredentials,
 } from "../../lib/remote-control/config.ts";
 
@@ -94,12 +96,42 @@ test("withoutCredentials keeps hubUrl and autoEnable only", () => {
 test("normalizeHubUrl derives the agent WebSocket URL", () => {
 	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
 	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377/"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
-	assert.deepEqual(normalizeHubUrl("  https://hub.example:8443//  "), { base: "https://hub.example:8443", ws: "wss://hub.example:8443/agent" });
 	assert.deepEqual(normalizeHubUrl("hub.example:8377"), { base: "http://hub.example:8377", ws: "ws://hub.example:8377/agent" });
 	assert.deepEqual(normalizeHubUrl("http://h/pi/"), { base: "http://h/pi", ws: "ws://h/pi/agent" });
 	assert.throws(() => normalizeHubUrl("ftp://h"), /http/);
 	assert.throws(() => normalizeHubUrl(""), /empty/);
 	assert.throws(() => normalizeHubUrl("http://"), /invalid/);
+});
+
+const hubPin = `sha256/${Buffer.alloc(32, 0xff).toString("base64url")}`;
+
+test("normalizeHubUrl extracts a TLS pin verbatim and omits the fragment from request URLs", () => {
+	const tls = { base: "https://hub.example:8443/pi", ws: "wss://hub.example:8443/pi/agent", hubPin };
+	assert.deepEqual(normalizeHubUrl(`  https://hub.example:8443/pi//?#${hubPin}  `), tls);
+	assert.deepEqual(normalizeHubUrl(tls.base, hubPin), tls);
+	assert.throws(() => normalizeHubUrl(tls.base), /add the #sha256\/… part from Add device/);
+	assert.throws(() => normalizeHubUrl(`${tls.base}#${hubPin}`, hubPin), /invalid hub TLS pin/);
+	assert.throws(() => normalizeHubUrl(`http://h/#${hubPin}`), /only allowed with https/);
+	assert.throws(() => normalizeHubUrl("http://h/#"), /only allowed with https/);
+	assert.throws(() => normalizeHubUrl("http://h/", hubPin), /only allowed with https/);
+});
+
+test("parseHubPin rejects non-canonical encodings, including URL rewriting", () => {
+	assert.deepEqual(parseHubPin(hubPin), Buffer.alloc(32, 0xff));
+	for (const invalid of ["", hubPin.toUpperCase(), hubPin.slice(0, -1), `${hubPin}A`, `${hubPin}=`,
+		hubPin.replace("_", "/"), hubPin.replace("_", "%5F"), hubPin.replace("_", "\t_"), `${hubPin.slice(0, -1)}9`]) {
+		assert.equal(parseHubPin(invalid), undefined, JSON.stringify(invalid));
+		assert.throws(() => normalizeHubUrl(`https://h/#${invalid}`), /invalid hub TLS pin/);
+	}
+});
+
+test("config saves hubPin separately from hubUrl and preserves both after unpairing", () => {
+	const tls = { ...full, hubUrl: "https://hub.example:8443", hubPin };
+	const raw = serializeConfig(tls);
+	assert.deepEqual(JSON.parse(raw), tls);
+	assert.deepEqual(parseConfig(raw), tls);
+	assert.ok(!raw.includes("#"));
+	assert.deepEqual(withoutCredentials(tls), { version: 1, hubUrl: tls.hubUrl, hubPin, autoEnable: true });
 });
 
 test("normalizePairingCode is case-insensitive and ignores dashes and spaces", () => {

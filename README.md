@@ -101,12 +101,18 @@ tool output and a context breakdown, and you can send prompts, steer, abort, com
 model or thinking level from the browser. The agent always dials out; nothing listens on this machine.
 To also **start** sessions from the panel when no one is at the machine, see [pi-rc](#pi-rc).
 
-- **Pair once per device:** in Home Assistant open Pi → Devices → Add device, then run
-  `/rc pair http://hub.example:8377 CODE` in pi, with your hub URL and pairing code. Once the machine
-  has a saved hub URL, `/rc pair CODE` reuses it. Pairing also attaches the current session.
+- **Pair once per device:** in Home Assistant open Pi → Devices → Add device and copy the TLS
+  command into pi. It looks like `/rc pair https://hub.example:8378#sha256/PIN CODE`. Keep the whole
+  `#sha256/…` part: pi requires it for HTTPS and checks the hub's key before sending a pairing code,
+  device token or session data. The pin, not the hostname or a certificate authority, identifies the
+  hub, so you can change the host and port to a forward or tunnel without changing the pin.
+  `/rc pair CODE` reuses the saved hub address and pin; pairing also attaches the current session.
+  To switch a plain pairing to TLS, create a new code and use the full TLS command. You can delete the
+  old device entry in Devices. If you reset the hub's TLS key, copy a fresh TLS pairing command.
 - `/rc` attaches this session (or shows the status line when attached). `/rc off` detaches it,
   `/rc on` attaches it again. The choice is remembered in the session, so resume and `/reload` keep it.
-- `/rc status` shows connection, hub, device, session, viewers and the last error.
+- `/rc status` shows connection, hub, device, session, viewers and the last error, including whether the
+  pairing uses TLS (with an abbreviated pin) or plain HTTP.
 - `/rc auto on` attaches every new interactive session automatically (`/rc auto off` to stop).
 - `/rc settings` opens a small panel with both switches. `/rc unpair` forgets the device.
 - `pi --rc` or `PI_RC=1` attaches a session at start; `PI_RC=0` never attaches at start. `pi -p` and
@@ -160,14 +166,17 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   delivered only on a delivery receipt. `/rc status` adds a line like `Agents: 2 running, 1 needs attention`.
   Run files are never scanned: reads are async, bounded and reject symlinks and non-regular files. Detached
   sessions don't poll runs or report them.
-- LAN/VPN only: the agent talks plain `ws://` to the hub. Off-site, use the home VPN. The hub refuses
-  browser-style requests on the agent port; this extension sends none (no `Origin` header, JSON bodies,
-  no redirects followed). Text the hub sends that is shown in the terminal (hub name, errors) has control
-  characters removed.
+- **Plain HTTP is for a trusted LAN or VPN only.** If the hub still offers it, the plain command is
+  `/rc pair http://hub.example:8377 CODE`. Pairing codes, device tokens and session content are all
+  readable on that connection; use pinned TLS on untrusted networks. The hub refuses browser-style
+  requests on the agent port; this extension sends no `Origin` header and follows no redirects. Text
+  the hub sends that is shown in the terminal (hub name, errors) has control characters removed.
 
-Tests: `node --test test/remote-control/` (unit tests, no network) and
-`node test/remote-control/e2e.mjs` (real pi against a local fake hub, via RPC and a Python 3 POSIX
-pseudo-terminal for the terminal-presence check; a few tiny model calls).
+Tests: `node --test test/remote-control/` (unit tests and loopback TLS tests) and
+`node --test test/remote-control/tls-proof.mjs` (real pi pairing against loopback, no model turns).
+The TLS tests generate a self-signed P-256 certificate with OpenSSL when available.
+`node test/remote-control/e2e.mjs` runs real pi against a local fake hub, via RPC and a Python 3 POSIX
+pseudo-terminal for the terminal-presence check, and makes a few tiny model calls.
 Its subagent steps load pi-subagents from `~/.pi/agent/npm/node_modules/pi-subagents` (or
 `PI_SUBAGENTS_PACKAGE`) into a throwaway agent dir with its own `PI_SUBAGENTS_TEMP_ROOT`, so they never see
 or touch real runs; `--skip-subagents` / `--only-subagents` run one part. Live process cleanup uses Linux

@@ -1,5 +1,7 @@
 // Agent → hub WebSocket connection (DESIGN.md §6.2, §8.4): first-frame auth, ready, ping/idle timeout,
-// close codes and reconnect backoff. Uses Node's global WebSocket; no pi imports.
+// close codes and reconnect backoff. No pi imports.
+import type { HubPinMismatchError } from "./hub-tls.ts";
+import { HubWebSocket } from "./hub-websocket.ts";
 import { cleanHubText, type ConnState } from "./status.ts";
 
 export const BACKOFF_S = [1, 2, 5, 10, 30];
@@ -23,9 +25,13 @@ const FATAL_TEXT: Record<number, string> = {
 
 type Msg = { t?: string; [key: string]: unknown };
 export type ByeReason = "off" | "shutdown" | "detach";
+type HubSocket = Pick<WebSocket, "readyState" | "onopen" | "onmessage" | "onclose" | "addEventListener" | "send" | "close"> & {
+	pinError?: HubPinMismatchError;
+};
 
 export type HubConnectionOptions = {
 	url: string;
+	hubPin?: string;
 	/** Builds the first frame; called on every (re)connect. */
 	auth: () => object;
 	onReady: (msg: Msg) => void;
@@ -36,7 +42,7 @@ export type HubConnectionOptions = {
 	idleMs?: number;
 	connectTimeoutMs?: number;
 	delay?: (attempt: number) => number;
-	WebSocketImpl?: typeof WebSocket;
+	WebSocketImpl?: new (url: string, hubPin?: string) => HubSocket;
 	timers?: ConnectionTimers;
 };
 
@@ -68,7 +74,8 @@ export class HubConnection {
 	timers: ConnectionTimers;
 	state: ConnState = "detached";
 	lastError: string | undefined;
-	ws: WebSocket | undefined;
+	pinError?: HubPinMismatchError;
+	ws: HubSocket | undefined;
 	/** Incremented whenever a socket is abandoned, so its late events are ignored. */
 	gen = 0;
 	attempt = 0;
@@ -155,11 +162,16 @@ export class HubConnection {
 		this.clearTimers();
 		const gen = ++this.gen;
 		this.opened = false;
+		this.pinError = undefined;
 		this.setState(this.attempt ? "retrying" : "connecting");
-		const WS = this.opts.WebSocketImpl ?? globalThis.WebSocket;
-		let ws: WebSocket;
+		const { url, hubPin, WebSocketImpl } = this.opts;
+		let ws: HubSocket;
 		try {
-			ws = new WS(this.opts.url);
+			const protocol = new URL(url).protocol;
+			if (protocol !== "ws:" && protocol !== "wss:") throw new Error("hub socket URL must be ws:// or wss://");
+			if (WebSocketImpl) ws = new WebSocketImpl(url, hubPin);
+			else if (protocol === "wss:" || hubPin !== undefined) ws = new HubWebSocket(url, hubPin);
+			else ws = new WebSocket(url);
 		} catch (err) {
 			this.lastError = `cannot open ${this.opts.url}: ${(err as Error).message}`;
 			return this.retry();
@@ -203,11 +215,11 @@ export class HubConnection {
 		};
 		ws.onclose = (ev) => {
 			if (gen !== this.gen) return;
-			this.closed(ev.code, ev.reason);
+			this.closed(ev.code, ev.reason, ws.pinError);
 		};
 	}
 
-	closed(code: number, reason: string): void {
+	closed(code: number, reason: string, pinError?: HubPinMismatchError): void {
 		this.ws = undefined;
 		this.clearTimers();
 		if (this.stopped) return;
@@ -217,7 +229,8 @@ export class HubConnection {
 			this.lastError = FATAL_TEXT[code];
 			return this.setState(fatal, code);
 		}
-		if (!this.opened) this.lastError = `could not connect to ${this.opts.url}`;
+		this.pinError = pinError;
+		if (!this.opened) this.lastError = pinError?.message ?? `could not connect to ${this.opts.url}`;
 		else {
 			// The close reason comes from the hub and ends up in the terminal (/rc status).
 			const why = cleanHubText(reason, 123);

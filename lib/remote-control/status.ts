@@ -1,4 +1,5 @@
 // Attach rules (DESIGN.md §8.3), session title, footer and `/rc status` text. No pi imports.
+import { hubTransportLabel } from "./config.ts";
 
 export type AttachInput = {
 	/** process.env.PI_RC */
@@ -98,6 +99,7 @@ export type StatusInfo = {
 	state: ConnState;
 	hubName?: string;
 	hubUrl?: string;
+	hubPin?: string;
 	deviceName?: string;
 	deviceId?: string;
 	title: string;
@@ -132,6 +134,7 @@ export function formatStatus(status: StatusInfo): string {
 	const lines = [`Remote control: ${s.paired ? STATE_TEXT[s.state] : "not paired (pair with /rc pair <code>)"}`];
 	if (s.paired) {
 		lines.push(`Hub: ${s.hubName ?? "?"} (${s.hubUrl ?? "?"})`);
+		if (status.hubUrl) lines.push(`Hub transport: ${hubTransportLabel(status.hubUrl, status.hubPin)}`);
 		lines.push(`Device: ${s.deviceName ?? "?"} (${s.deviceId ?? "?"})`);
 	}
 	lines.push(`Session: ${s.title} (${s.sessionId})`);

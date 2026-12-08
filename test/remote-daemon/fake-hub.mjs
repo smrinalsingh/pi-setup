@@ -1,6 +1,7 @@
 // Loopback-only peer for both routes. Records by connection, so tests cannot mistake an agent for a daemon.
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { Server as HttpsServer } from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export async function until(check, label, ms = 12000) {
@@ -13,11 +14,11 @@ export async function until(check, label, ms = 12000) {
 	throw Error(`timed out: ${label}`);
 }
 
-export async function startHub(port = 0, token = 'secret-local-only') {
+export async function startHub(port = 0, token = 'secret-local-only', serverFor = createServer) {
 	const peers = [],
 		sockets = new Set();
 	let turns = 0;
-	const server = createServer(async (req, res) => {
+	const server = serverFor(async (req, res) => {
 		if (req.method === 'POST' && req.url === '/pair') {
 			let body = '';
 			for await (const chunk of req) body += chunk;
@@ -112,7 +113,7 @@ export async function startHub(port = 0, token = 'secret-local-only') {
 	await new Promise(ok => server.listen(port, '127.0.0.1', ok));
 	port = server.address().port;
 	return {
-		url: `http://127.0.0.1:${port}`,
+		url: `${server instanceof HttpsServer ? 'https' : 'http'}://127.0.0.1:${port}`,
 		port,
 		peers,
 		turns: () => turns,

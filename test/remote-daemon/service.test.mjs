@@ -127,6 +127,22 @@ test('install/reinstall exact commands and modes; folders canonicalize, hot-edit
 	assert.match(s.run(['status']), /Service: running \/ enabled[\s\S]+Lingering: yes/);
 });
 
+test('install accepts a pinned HTTPS pairing and status abbreviates the saved pin', t => {
+	const s = sandbox(t);
+	const url = 'https://127.0.0.1:1';
+	const pin = `sha256/${'A'.repeat(43)}`;
+	s.pair(url);
+	assert.match(s.run(['install', '--yes', s.folder], { ok: false }), /invalid paired hub URL or TLS pin/);
+	assert.deepEqual(s.log(), [], 'an unpinned HTTPS pairing never reaches systemd');
+	s.pair(url, pin);
+	assert.match(inst(s), /Service: enabled and running/);
+	const status = s.run(['status']);
+	assert.match(status, /^Hub transport: TLS, pinned sha256\/AAAAAAAA…$/m);
+	assert.ok(!status.includes(pin));
+	s.pair();
+	assert.match(s.run(['status']), /^Hub transport: plain HTTP \(LAN\)$/m);
+});
+
 test('install with lingering refused keeps a working service and gives the exact sudo command', t => {
 	const s = sandbox(t); s.pair(); s.fail('enable-linger');
 	assert.ok(inst(s).split('\n').includes(`sudo loginctl enable-linger '${user}'`));
