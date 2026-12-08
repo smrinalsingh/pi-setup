@@ -1,6 +1,6 @@
 ---
 name: "pi-setup-release"
-description: "Change, release, or install Mrinal's pi setup (private repos smrinalsingh/pi-setup and pi-droid-ui) so every device gets pi's \"Package Updates Available\" banner. Triggers: \"change my pi extension\", \"update cliproxy/websearch extension\", \"push pi setup\", \"set up pi on a new machine\", \"pi-setup out of sync\", \"bootstrap pi\", \"add a package/skill to my pi setup\"."
+description: "Change, release, or install Mrinal's pi setup (public repos smrinalsingh/pi-setup and pi-droid-ui) so every device gets pi's \"Package Updates Available\" banner. Triggers: \"change my pi extension\", \"update cliproxy/websearch extension\", \"push pi setup\", \"set up pi on a new machine\", \"pi-setup out of sync\", \"bootstrap pi\", \"add a package/skill to my pi setup\"."
 version: 1
 created: "2026-11-28"
 updated: "2026-11-28"
@@ -13,7 +13,7 @@ Use when editing anything that belongs to the shared pi setup (cliproxyapi.ts, w
 2. Edit the files. Model metadata goes in data/cliproxy-model-meta.json. New packages, hermes settings, or seeded settings go in config/setup.json. Bootstrap command orchestration lives in bootstrap.mjs; it shares lib/setup.mjs with setup-check.ts.
 3. Test setup with `node --test test/setup/` using disposable agent directories, not your real config.
 4. Bump `version` in package.json and add a `## [x.y.z] - date` entry to CHANGELOG.md. Pi only shows the changelog when the version increases.
-5. Before committing, scan for secrets and employer details (grep for the cliproxy key, sk-, gho_, C:\Users, OneDrive). Then commit as Mrinal Singh <s.mrinalsingh@gmail.com> and push to main.
+5. Both repos are public: never commit LAN addresses, host names, keys or employer details. Before committing, scan for secrets and employer details (grep for the cliproxy key, sk-, gho_, C:\Users, OneDrive). Then commit as Mrinal Singh <s.mrinalsingh@gmail.com> and push to main.
 6. On every machine, including the one you pushed from, run `pi update --extensions` (or wait for the banner on next start), then restart pi.
 7. If config/setup.json changed, re-run `node <agent dir>/git/github.com/smrinalsingh/pi-setup/bootstrap.mjs`. setup-check prints the command for the current platform.
 8. New machine: `gh auth login`, `gh auth setup-git`, then `pi install git:github.com/smrinalsingh/pi-setup`. If PowerShell's policy blocks `pi.ps1`, `pi.cmd install git:github.com/smrinalsingh/pi-setup` does the same. Run the installed `bootstrap.mjs` with Node (Bash and PowerShell commands in README's New machine section). Add `--proxy` only for a machine that uses CLIProxy.

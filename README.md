@@ -1,7 +1,7 @@
 # pi-setup
 
 My personal [pi](https://pi.dev) setup, packaged so each machine gets the same extensions and update notices.
-Private repo; provider and pairing settings stay local.
+Public repo; provider and pairing settings stay local.
 
 ## What's in it
 
@@ -26,7 +26,7 @@ databases, caches. Each machine has its own.
 
 ## New machine
 
-Needs `pi`, `git`, `gh` and `node` on PATH, and GitHub access to both private repos.
+Needs `pi`, `git`, `gh` and `node` on PATH. Both repos are public.
 
 Bash:
 
