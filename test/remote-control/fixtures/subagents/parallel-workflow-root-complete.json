@@ -1,0 +1,130 @@
+{
+ "runId": "1fad30c5-2005-432e-b1d6-9a66caebc6d4",
+ "toolCallId": "rpc-spawn-v6kstllm02",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9.jsonl",
+ "mode": "workflow",
+ "state": "complete",
+ "startedAt": 1795882764461,
+ "lastUpdate": 1795882771089,
+ "cwd": "/home/u/work",
+ "sessionRoot": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9",
+ "pid": 533515,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "steps": [
+  {
+   "agent": "delegate",
+   "sessionName": "delegate: one",
+   "label": "one",
+   "workflowKey": "task-1",
+   "parentWorkflowRunId": "1fad30c5-2005-432e-b1d6-9a66caebc6d4",
+   "status": "completed",
+   "startedAt": 1795882764535,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9/10abb650-c807-44cc-af68-a33c70de49e6/run-0/session.jsonl",
+   "async": true,
+   "runId": "10abb650-c807-44cc-af68-a33c70de49e6",
+   "durationMs": 6549,
+   "tokens": {
+    "input": 4085,
+    "output": 162,
+    "total": 4247
+   },
+   "turnCount": 2
+  },
+  {
+   "agent": "delegate",
+   "sessionName": "delegate: two",
+   "label": "two",
+   "workflowKey": "task-2",
+   "parentWorkflowRunId": "1fad30c5-2005-432e-b1d6-9a66caebc6d4",
+   "status": "completed",
+   "startedAt": 1795882764574,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9/fa2cad2d-da89-432d-b9d2-6d04b503353d/run-0/session.jsonl",
+   "async": true,
+   "runId": "fa2cad2d-da89-432d-b9d2-6d04b503353d",
+   "durationMs": 2530,
+   "tokens": {
+    "input": 4069,
+    "output": 68,
+    "total": 4137
+   },
+   "turnCount": 1
+  }
+ ],
+ "workflow": {
+  "trace": [
+   {
+    "operation": "run",
+    "key": "task-1",
+    "state": "started",
+    "label": "one",
+    "agent": "delegate"
+   },
+   {
+    "operation": "run",
+    "key": "task-2",
+    "state": "started",
+    "label": "two",
+    "agent": "delegate"
+   },
+   {
+    "operation": "run",
+    "key": "task-2",
+    "state": "completed",
+    "durationMs": 2530,
+    "label": "two",
+    "agent": "delegate",
+    "runId": "fa2cad2d-da89-432d-b9d2-6d04b503353d"
+   },
+   {
+    "operation": "run",
+    "key": "task-1",
+    "state": "completed",
+    "durationMs": 6549,
+    "label": "one",
+    "agent": "delegate",
+    "runId": "10abb650-c807-44cc-af68-a33c70de49e6"
+   }
+  ],
+  "resource": {
+   "kind": "workflow",
+   "name": "parallel",
+   "version": 1,
+   "invocation": "named",
+   "expansion": "resolved",
+   "id": "cd9fb92c-87f4-419c-8db8-ee8b9c95a5a1"
+  }
+ },
+ "workflowChildren": {
+  "version": 1,
+  "parentToolCallId": "rpc-spawn-v6kstllm02",
+  "workflowRunId": "1fad30c5-2005-432e-b1d6-9a66caebc6d4",
+  "inventoryComplete": true,
+  "workflowState": "completed",
+  "children": [
+   {
+    "childId": "task-1",
+    "state": "completed",
+    "runId": "10abb650-c807-44cc-af68-a33c70de49e6",
+    "agent": "delegate",
+    "sessionName": "delegate: one",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9/10abb650-c807-44cc-af68-a33c70de49e6/run-0/session.jsonl"
+   },
+   {
+    "childId": "task-2",
+    "state": "completed",
+    "runId": "fa2cad2d-da89-432d-b9d2-6d04b503353d",
+    "agent": "delegate",
+    "sessionName": "delegate: two",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-19-22-601Z_01a222f4-4169-76f6-a27e-0d0d08f448b9/fa2cad2d-da89-432d-b9d2-6d04b503353d/run-0/session.jsonl"
+   }
+  ]
+ },
+ "turnCount": 1,
+ "endedAt": 1795882771087,
+ "totalTokens": {
+  "input": 8154,
+  "output": 230,
+  "total": 8384
+ },
+ "workflowReceiptPath": "/tmp/pi-subagents-uid-1000/async-subagent-runs/1fad30c5-2005-432e-b1d6-9a66caebc6d4/workflow-receipt.json"
+}

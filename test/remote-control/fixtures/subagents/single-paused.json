@@ -1,0 +1,94 @@
+{
+ "lifecycleArtifactVersion": 3,
+ "runId": "dc2f12d4-88aa-419d-88b5-da9d5906c1ae",
+ "toolCallId": "rpc-spawn-ha4s1l0y47",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-21-10-575Z_01a222f5-e72f-774a-9380-8d168ef78e75.jsonl",
+ "mode": "single",
+ "state": "paused",
+ "lastActivityAt": 1795882884425,
+ "startedAt": 1795882873170,
+ "lastUpdate": 1795882884429,
+ "timeoutMs": 1800000,
+ "deadlineAt": 1795884672426,
+ "pid": 548582,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "cwd": "/home/u/work",
+ "currentStep": 0,
+ "chainStepCount": 1,
+ "parallelGroups": [],
+ "processTerminal": {
+  "version": 1,
+  "state": "observed",
+  "runId": "dc2f12d4-88aa-419d-88b5-da9d5906c1ae",
+  "runnerProcessInstanceId": "52e848da-5187-48b8-8ae6-6712eb93773e",
+  "observedAt": 1795882884463,
+  "instances": [
+   {
+    "kind": "runner",
+    "processInstanceId": "52e848da-5187-48b8-8ae6-6712eb93773e",
+    "closeObservedAt": 1795882884463,
+    "exitCode": 0,
+    "signal": null
+   }
+  ],
+  "resumeDisposition": "resumable"
+ },
+ "steps": [
+  {
+   "agent": "delegate",
+   "sessionName": "delegate: pausee",
+   "description": "[prompt redacted]",
+   "context": "fresh",
+   "label": "pausee",
+   "status": "paused",
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-21-10-575Z_01a222f5-e72f-774a-9380-8d168ef78e75/dc2f12d4-88aa-419d-88b5-da9d5906c1ae/run-0/session.jsonl",
+   "transcriptPath": "/home/u/.pi/agent/sessions/--home-u-work--/subagent-artifacts/dc2f12d4-88aa-419d-88b5-da9d5906c1ae_delegate_transcript.jsonl",
+   "model": "cliproxy/claude-haiku-4-5-20251001",
+   "contextLimit": 200000,
+   "recentTools": [],
+   "recentOutput": [
+    "[output removed]"
+   ],
+   "processTerminal": {
+    "version": 1,
+    "runId": "dc2f12d4-88aa-419d-88b5-da9d5906c1ae",
+    "childIndex": 0,
+    "runnerProcessInstanceId": "52e848da-5187-48b8-8ae6-6712eb93773e",
+    "resumeDisposition": "resumable",
+    "state": "not-started"
+   },
+   "startedAt": 1795882873173,
+   "lastActivityAt": 1795882884425,
+   "turnCount": 2,
+   "resolvedModel": {
+    "provider": "cliproxy",
+    "model": "claude-haiku-4-5-20251001"
+   },
+   "tokens": {
+    "input": 4078,
+    "output": 119,
+    "total": 4197,
+    "window": 0,
+    "windowPeak": 4078
+   },
+   "toolCount": 1,
+   "endedAt": 1795882884428,
+   "durationMs": 11255,
+   "exitCode": 0
+  }
+ ],
+ "artifactsDir": "/home/u/.pi/agent/sessions/--home-u-work--/subagent-artifacts",
+ "sessionDir": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-21-10-575Z_01a222f5-e72f-774a-9380-8d168ef78e75/dc2f12d4-88aa-419d-88b5-da9d5906c1ae/async-dc2f12d4-88aa-419d-88b5-da9d5906c1ae",
+ "outputFile": "/tmp/pi-subagents-uid-1000/async-subagent-runs/dc2f12d4-88aa-419d-88b5-da9d5906c1ae/output-0.log",
+ "totalTokens": {
+  "input": 4078,
+  "output": 119,
+  "total": 4197,
+  "window": 0,
+  "windowPeak": 4078
+ },
+ "turnCount": 2,
+ "toolCount": 1,
+ "endedAt": 1795882884429,
+ "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-21-10-575Z_01a222f5-e72f-774a-9380-8d168ef78e75/dc2f12d4-88aa-419d-88b5-da9d5906c1ae/run-0/session.jsonl"
+}

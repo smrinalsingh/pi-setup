@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	emptyConfig,
+	isPaired,
+	loadConfig,
+	normalizeHubUrl,
+	normalizePairingCode,
+	parseConfig,
+	type RcConfig,
+	saveConfig,
+	withoutCredentials,
+} from "../../lib/remote-control/config.ts";
+
+const full: RcConfig = {
+	version: 1,
+	hubUrl: "http://192.0.2.10:8377",
+	hubName: "Home",
+	deviceId: "d_ab12cd34ef56",
+	deviceName: "test-machine",
+	token: "tok",
+	pairedAt: 1764300000000,
+	autoEnable: true,
+};
+
+test("config round-trips through save/load with mode 0600 and no temp files left", () => {
+	const dir = mkdtempSync(join(tmpdir(), "rc-cfg-"));
+	const file = join(dir, "nested", "remote-control.json");
+	saveConfig(file, full);
+	assert.equal(statSync(file).mode & 0o777, 0o600);
+	assert.deepEqual(loadConfig(file), { config: full });
+	assert.deepEqual(readdirSync(join(dir, "nested")), ["remote-control.json"]);
+	const raw = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(Object.keys(raw), ["version", "hubUrl", "hubName", "deviceId", "deviceName", "token", "pairedAt", "autoEnable"]);
+	// Overwriting keeps 0600 even if the old file was looser.
+	writeFileSync(file, "{}", { mode: 0o644 });
+	saveConfig(file, { ...full, autoEnable: false });
+	assert.equal(statSync(file).mode & 0o777, 0o600);
+	assert.equal(loadConfig(file).config.autoEnable, false);
+});
+
+test("saveConfig removes the credential temp after a rename failure and preserves the old pairing", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rc-cfg-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "remote-control.json");
+	saveConfig(file, full);
+	const before = readFileSync(file, "utf8");
+	const failure = Object.assign(new Error("sharing violation"), { code: "EPERM" });
+	const rename = t.mock.method(fs, "renameSync", (src, dest) => {
+		assert.equal(dest, file);
+		assert.equal(parseConfig(readFileSync(src, "utf8")).token, "new-fixture-token");
+		throw failure;
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.throws(() => saveConfig(file, { ...full, token: "new-fixture-token" }), (err) => err === failure);
+	} finally {
+		rename.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.deepEqual(readdirSync(dir), ["remote-control.json"]);
+	assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("loadConfig: missing file is an empty config, bad JSON reports an error without content", () => {
+	const dir = mkdtempSync(join(tmpdir(), "rc-cfg-"));
+	assert.deepEqual(loadConfig(join(dir, "nope.json")), { config: emptyConfig() });
+	const bad = join(dir, "bad.json");
+	writeFileSync(bad, '{"token":"secret-xyz"');
+	const r = loadConfig(bad);
+	assert.deepEqual(r.config, emptyConfig());
+	assert.match(r.error!, /not valid JSON/);
+	assert.ok(!r.error!.includes("secret-xyz"));
+});
+
+test("parseConfig drops mistyped fields; isPaired needs hubUrl, deviceId and token", () => {
+	const c = parseConfig(JSON.stringify({ version: 1, hubUrl: 5, deviceId: "d_1", token: "", autoEnable: "yes", extra: 1 }));
+	assert.deepEqual(c, { version: 1, deviceId: "d_1", autoEnable: false });
+	assert.equal(isPaired(c), false);
+	assert.equal(isPaired(full), true);
+	assert.equal(isPaired(undefined), false);
+	assert.deepEqual(parseConfig("null"), emptyConfig());
+});
+
+test("withoutCredentials keeps hubUrl and autoEnable only", () => {
+	assert.deepEqual(withoutCredentials(full), { version: 1, hubUrl: full.hubUrl, autoEnable: true });
+	assert.deepEqual(withoutCredentials(emptyConfig()), emptyConfig());
+});
+
+test("normalizeHubUrl derives the agent WebSocket URL", () => {
+	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
+	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377/"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
+	assert.deepEqual(normalizeHubUrl("  https://hub.example:8443//  "), { base: "https://hub.example:8443", ws: "wss://hub.example:8443/agent" });
+	assert.deepEqual(normalizeHubUrl("hub.example:8377"), { base: "http://hub.example:8377", ws: "ws://hub.example:8377/agent" });
+	assert.deepEqual(normalizeHubUrl("http://h/pi/"), { base: "http://h/pi", ws: "ws://h/pi/agent" });
+	assert.throws(() => normalizeHubUrl("ftp://h"), /http/);
+	assert.throws(() => normalizeHubUrl(""), /empty/);
+	assert.throws(() => normalizeHubUrl("http://"), /invalid/);
+});
+
+test("normalizePairingCode is case-insensitive and ignores dashes and spaces", () => {
+	assert.equal(normalizePairingCode("K7QF-3MXD"), "K7QF-3MXD");
+	assert.equal(normalizePairingCode("k7qf3mxd"), "K7QF-3MXD");
+	assert.equal(normalizePairingCode(" k7qf 3m-xd "), "K7QF-3MXD");
+	assert.equal(normalizePairingCode("K7QF-3MX"), undefined);
+	assert.equal(normalizePairingCode("K7QF-3MXO"), undefined, "O is not in the alphabet");
+	assert.equal(normalizePairingCode("K7QF-3MX1"), undefined, "1 is not in the alphabet");
+});
+
+test("package setup config ships no default hub URL", () => {
+	const repoSetup = new URL("../../config/setup.json", import.meta.url);
+	assert.equal(JSON.parse(readFileSync(repoSetup, "utf8")).remoteControl?.defaultHubUrl, undefined);
+});

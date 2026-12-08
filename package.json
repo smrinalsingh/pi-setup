@@ -1,0 +1,20 @@
+{
+  "name": "pi-setup",
+  "version": "0.15.1",
+  "private": true,
+  "description": "Mrinal's personal pi setup: CLIProxyAPI provider, web search/fetch tools, setup drift check, skills, and a bootstrap for new machines.",
+  "keywords": ["pi-package"],
+  "author": "Mrinal Singh <s.mrinalsingh@gmail.com>",
+  "repository": { "type": "git", "url": "git+https://github.com/smrinalsingh/pi-setup.git" },
+  "type": "module",
+  "pi": {
+    "extensions": ["./extensions/*.ts"],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": ">=1.6.0",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}

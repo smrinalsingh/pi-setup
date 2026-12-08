@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import { after, before, test } from "node:test";
+import { postJson, requestPairing, requestUnpair } from "../../lib/remote-control/hub-http.ts";
+// @ts-ignore test-only ESM helper
+import { startFakeHub } from "./fake-hub.mjs";
+
+type Seen = { path: string; headers: IncomingMessage["headers"]; body: string };
+let seen: Seen[] = [];
+let reply: (path: string, res: ServerResponse) => void = (_p, res) => res.end("{}");
+let server: ReturnType<typeof createServer>;
+let base = "";
+
+before(async () => {
+	server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			seen.push({ path: req.url ?? "", headers: req.headers, body });
+			reply(req.url ?? "", res);
+		});
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	base = `http://127.0.0.1:${(server.address() as any).port}`;
+});
+after(() => new Promise<void>((r) => server.close(() => r())));
+
+const respond = (status: number, body: unknown, headers: Record<string, string> = {}) => (_p: string, res: ServerResponse) => {
+	res.writeHead(status, { "content-type": "application/json", ...headers });
+	res.end(JSON.stringify(body));
+};
+const pairReq = { code: "K7QF-3MXD", name: "dev", platform: "linux", user: "u", piVersion: "1.7.0" };
+
+test("postJson sends JSON with the JSON content type and no Origin header", async () => {
+	seen = [];
+	reply = respond(200, { ok: true });
+	const r = await postJson(`${base}/pair`, { a: 1 }, 2000);
+	assert.deepEqual(r, { status: 200, ok: true, body: { ok: true } });
+	assert.equal(seen[0].headers["content-type"], "application/json");
+	assert.equal(seen[0].headers.origin, undefined);
+	assert.deepEqual(JSON.parse(seen[0].body), { a: 1 });
+});
+
+test("a redirecting hub never gets the credentials re-sent elsewhere (redirect: error)", async () => {
+	seen = [];
+	reply = (p, res) => {
+		if (p.startsWith("/elsewhere")) return respond(200, { deviceId: "d_x", token: "stolen" })(p, res);
+		res.writeHead(307, { location: `${base}/elsewhere${p}` });
+		res.end();
+	};
+	await assert.rejects(requestPairing(base, pairReq, 2000), /cannot reach the hub/);
+	assert.equal(await requestUnpair(base, { deviceId: "d_1", token: "secret" }, 2000), false);
+	assert.deepEqual(seen.map((s) => s.path), ["/pair", "/unpair"], "the redirect target was never contacted");
+});
+
+test("requestPairing: success, and the hub name has control characters removed", async () => {
+	reply = respond(200, { deviceId: "d_0123456789ab", token: "tok", hubName: "Ho\x1b[2Jme\u202e" });
+	assert.deepEqual(await requestPairing(base, pairReq, 2000), { deviceId: "d_0123456789ab", token: "tok", hubName: "Ho[2Jme" });
+	reply = respond(200, { deviceId: "d_0123456789ab", token: "tok", hubName: "\x1b" });
+	assert.deepEqual(await requestPairing(base, pairReq, 2000), { deviceId: "d_0123456789ab", token: "tok" });
+});
+
+test("requestPairing errors are fixed texts or cleaned hub strings", async () => {
+	reply = respond(403, { error: "invalid_code" });
+	await assert.rejects(requestPairing(base, pairReq, 2000), /pairing code is invalid or expired/);
+	reply = respond(429, { error: "rate_limited", retryAfter: 42.2 });
+	await assert.rejects(requestPairing(base, pairReq, 2000), /retry in 43 s$/);
+	reply = respond(429, { retryAfter: "\x1b[2J" });
+	await assert.rejects(requestPairing(base, pairReq, 2000), /retry in a few s$/);
+	reply = respond(500, { error: "\x1b]0;title\x07boom" });
+	await assert.rejects(requestPairing(base, pairReq, 2000), (err: Error) => err.message === "pairing failed (HTTP 500 ]0;titleboom)");
+	reply = respond(200, { deviceId: 5 });
+	await assert.rejects(requestPairing(base, pairReq, 2000), /pairing failed \(HTTP 200\)/);
+	await assert.rejects(requestPairing("http://127.0.0.1:1", pairReq, 2000), /cannot reach the hub at http:\/\/127\.0\.0\.1:1/);
+});
+
+test("requestUnpair: true only when the hub confirms", async () => {
+	reply = respond(200, { ok: true });
+	assert.equal(await requestUnpair(base, { deviceId: "d", token: "t" }, 2000), true);
+	reply = respond(403, { error: "unauthorized" });
+	assert.equal(await requestUnpair(base, { deviceId: "d", token: "t" }, 2000), false);
+	assert.equal(await requestUnpair("http://127.0.0.1:1", { deviceId: "d", token: "t" }, 2000), false);
+});
+
+test("the fake hub applies the agent-listener rules: Origin → 403, non-JSON POST → 415, headers recorded", async () => {
+	const hub = await startFakeHub({ codes: [] });
+	try {
+		const raw = (method: string, path: string, headers: Record<string, string>, body = "") =>
+			new Promise<number>((resolve, reject) => {
+				const req = request(`${hub.url}${path}`, { method, headers }, (res) => {
+					res.resume();
+					resolve(res.statusCode ?? 0);
+				});
+				req.on("error", reject);
+				req.end(body);
+			});
+		assert.equal(await raw("GET", "/health", {}), 200);
+		assert.equal(await raw("GET", "/health", { origin: "http://evil" }), 403);
+		assert.equal(await raw("POST", "/pair", { "content-type": "text/plain" }, "{}"), 415);
+		assert.equal(await raw("POST", "/pair", {}, "{}"), 415);
+		assert.equal(await raw("POST", "/pair", { "content-type": "application/json", origin: "http://evil" }, "{}"), 403);
+		assert.equal(await raw("POST", "/pair", { "content-type": "application/json; charset=utf-8" }, '{"code":"x"}'), 403, "invalid_code");
+		assert.equal(hub.requests.length, 6);
+		assert.equal(hub.requests[1].headers.origin, "http://evil");
+		const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/agent`);
+		await new Promise((r) => ws.addEventListener("open", r));
+		ws.close();
+		const upgrade = hub.requests.find((r: any) => r.kind === "upgrade");
+		assert.equal(upgrade.headers.origin, undefined, "Node's WebSocket sends no Origin header");
+	} finally {
+		await hub.stop();
+	}
+});

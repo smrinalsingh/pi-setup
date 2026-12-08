@@ -1,0 +1,8 @@
+node_modules/
+*.log
+.DS_Store
+# secrets / machine-local state never belong here
+cliproxy.json
+auth.json
+*.sqlite*
+sessions.db*

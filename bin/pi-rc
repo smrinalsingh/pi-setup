@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+bin=$(dirname "$(readlink -f "$0")")
+. "$bin/../lib/remote-daemon/node.sh"
+node=$(select_pi_rc_node)
+if [ "${1-}:$#" = serve:1 ]; then
+  PATH=$(dirname "$node"):$PATH; export PATH
+  exec "$node" --experimental-strip-types "$bin/../lib/remote-daemon/serve.mjs"
+fi
+exec "$node" --experimental-strip-types "$bin/../lib/remote-daemon/cli.mjs" "$node" "$@"

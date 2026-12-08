@@ -1,0 +1,103 @@
+{
+ "lifecycleArtifactVersion": 3,
+ "runId": "1f499620-7f9d-4388-9045-6c79f6218df8",
+ "toolCallId": "1343b256-ef7b-4eba-b355-8ffed61e025a",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T06-59-35-517Z_01a220f3-c1dd-745a-a549-921fa813056e.jsonl",
+ "mode": "single",
+ "state": "failed",
+ "lastActivityAt": 1795854350056,
+ "startedAt": 1795852550767,
+ "lastUpdate": 1795854350125,
+ "timeoutMs": 1800000,
+ "deadlineAt": 1795854350031,
+ "pid": 1009483,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "cwd": "/home/u/projects/pi-setup",
+ "currentStep": 0,
+ "chainStepCount": 1,
+ "parallelGroups": [],
+ "parentWorkflowRunId": "adfb6767-385d-4d4a-83c9-d53505d52639",
+ "workflowKey": "task-3",
+ "processTerminal": {
+  "version": 1,
+  "state": "observed",
+  "runId": "1f499620-7f9d-4388-9045-6c79f6218df8",
+  "runnerProcessInstanceId": "071b5003-8579-44e9-bacb-d04b0ecc0c95",
+  "observedAt": 1795854350147,
+  "instances": [
+   {
+    "kind": "runner",
+    "processInstanceId": "071b5003-8579-44e9-bacb-d04b0ecc0c95",
+    "closeObservedAt": 1795854350147,
+    "exitCode": 0,
+    "signal": null
+   }
+  ],
+  "resumeDisposition": "resumable"
+ },
+ "steps": [
+  {
+   "agent": "worker",
+   "sessionName": "worker: Build pi extension",
+   "description": "[prompt redacted]",
+   "context": "fresh",
+   "label": "Build pi extension",
+   "status": "failed",
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T06-59-35-517Z_01a220f3-c1dd-745a-a549-921fa813056e/1f499620-7f9d-4388-9045-6c79f6218df8/run-0/session.jsonl",
+   "transcriptPath": "/home/u/.pi/agent/sessions/--home-u--/subagent-artifacts/1f499620-7f9d-4388-9045-6c79f6218df8_worker_transcript.jsonl",
+   "model": "cliproxy/claude-opus-5-5",
+   "contextLimit": 1000000,
+   "thinking": "xhigh",
+   "requestedModel": "cliproxy/claude-opus-5-5:xhigh",
+   "recentTools": [],
+   "recentOutput": [
+    "[output removed]"
+   ],
+   "processTerminal": {
+    "version": 1,
+    "runId": "1f499620-7f9d-4388-9045-6c79f6218df8",
+    "childIndex": 0,
+    "runnerProcessInstanceId": "071b5003-8579-44e9-bacb-d04b0ecc0c95",
+    "resumeDisposition": "resumable",
+    "state": "not-started"
+   },
+   "startedAt": 1795852550771,
+   "lastActivityAt": 1795854350056,
+   "turnCount": 92,
+   "launchModel": "cliproxy/claude-opus-5-5:xhigh",
+   "resolvedModel": {
+    "provider": "cliproxy",
+    "model": "claude-opus-5-5"
+   },
+   "tokens": {
+    "input": 182,
+    "output": 160969,
+    "total": 161151,
+    "window": 0,
+    "windowPeak": 378552
+   },
+   "toolCount": 104,
+   "error": "Subagent timed out after 1800000ms.",
+   "exitCode": 1,
+   "timedOut": true,
+   "endedAt": 1795854350124,
+   "durationMs": 1799353
+  }
+ ],
+ "artifactsDir": "/home/u/.pi/agent/sessions/--home-u--/subagent-artifacts",
+ "sessionDir": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T06-59-35-517Z_01a220f3-c1dd-745a-a549-921fa813056e/1f499620-7f9d-4388-9045-6c79f6218df8/async-1f499620-7f9d-4388-9045-6c79f6218df8",
+ "outputFile": "/tmp/pi-subagents-uid-1000/async-subagent-runs/1f499620-7f9d-4388-9045-6c79f6218df8/output-0.log",
+ "totalTokens": {
+  "input": 182,
+  "output": 160969,
+  "total": 161151,
+  "window": 0,
+  "windowPeak": 378552
+ },
+ "turnCount": 92,
+ "toolCount": 104,
+ "timedOut": true,
+ "error": "Subagent timed out after 1800000ms.",
+ "endedAt": 1795854350125,
+ "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T06-59-35-517Z_01a220f3-c1dd-745a-a549-921fa813056e/1f499620-7f9d-4388-9045-6c79f6218df8/run-0/session.jsonl"
+}

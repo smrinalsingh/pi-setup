@@ -1,0 +1,103 @@
+{
+ "runId": "c031d932-aee9-44a3-9d79-ec088e283378",
+ "toolCallId": "toolu_01B823qepoW4hsQSeDCoZEku",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187.jsonl",
+ "mode": "workflow",
+ "state": "stopped",
+ "startedAt": 1795879346748,
+ "lastUpdate": 1795879726667,
+ "cwd": "/home/u",
+ "sessionRoot": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187",
+ "pid": 1690783,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "steps": [
+  {
+   "agent": "worker",
+   "sessionName": "worker: Build stdio Talk lane",
+   "label": "Build stdio Talk lane",
+   "workflowKey": "lane",
+   "parentWorkflowRunId": "c031d932-aee9-44a3-9d79-ec088e283378",
+   "status": "running",
+   "startedAt": 1795879346822,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/6e250a84-8329-498a-a697-f5d50d810ab9/run-0/session.jsonl",
+   "async": true,
+   "runId": "6e250a84-8329-498a-a697-f5d50d810ab9"
+  },
+  {
+   "agent": "worker",
+   "sessionName": "worker: Restore voice overlay",
+   "label": "Restore voice overlay",
+   "workflowKey": "desktop",
+   "parentWorkflowRunId": "c031d932-aee9-44a3-9d79-ec088e283378",
+   "status": "running",
+   "startedAt": 1795879346865,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/run-0/session.jsonl",
+   "async": true,
+   "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6"
+  }
+ ],
+ "workflow": {
+  "trace": [
+   {
+    "operation": "run",
+    "key": "lane",
+    "state": "started",
+    "label": "Build stdio Talk lane",
+    "agent": "worker"
+   },
+   {
+    "operation": "run",
+    "key": "desktop",
+    "state": "started",
+    "label": "Restore voice overlay",
+    "agent": "worker"
+   },
+   {
+    "operation": "run",
+    "key": "lane",
+    "state": "stopped",
+    "agent": "worker",
+    "label": "Build stdio Talk lane",
+    "error": "Workflow stopped because the extension session was replaced or reloaded."
+   },
+   {
+    "operation": "run",
+    "key": "desktop",
+    "state": "stopped",
+    "agent": "worker",
+    "label": "Restore voice overlay",
+    "error": "Workflow stopped because the extension session was replaced or reloaded."
+   }
+  ],
+  "stopCause": "runtime-replaced"
+ },
+ "workflowChildren": {
+  "version": 1,
+  "parentToolCallId": "toolu_01B823qepoW4hsQSeDCoZEku",
+  "workflowRunId": "c031d932-aee9-44a3-9d79-ec088e283378",
+  "inventoryComplete": true,
+  "workflowState": "stopped",
+  "children": [
+   {
+    "childId": "lane",
+    "state": "running",
+    "runId": "6e250a84-8329-498a-a697-f5d50d810ab9",
+    "agent": "worker",
+    "sessionName": "worker: Build stdio Talk lane",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/6e250a84-8329-498a-a697-f5d50d810ab9/run-0/session.jsonl"
+   },
+   {
+    "childId": "desktop",
+    "state": "running",
+    "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+    "agent": "worker",
+    "sessionName": "worker: Restore voice overlay",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/run-0/session.jsonl"
+   }
+  ]
+ },
+ "stopped": true,
+ "error": "Workflow stopped because the extension session was replaced or reloaded.",
+ "endedAt": 1795879726665,
+ "workflowReceiptPath": "/tmp/pi-subagents-uid-1000/async-subagent-runs/c031d932-aee9-44a3-9d79-ec088e283378/workflow-receipt.json"
+}

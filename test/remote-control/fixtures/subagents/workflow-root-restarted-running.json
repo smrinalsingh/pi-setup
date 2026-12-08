@@ -1,0 +1,148 @@
+{
+ "runId": "2fb228d6-b0bd-4c1e-a3d0-7a2ad64486a7",
+ "toolCallId": "933b6c12-fa22-4185-9a62-0e4c34a7f3ac",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187.jsonl",
+ "mode": "workflow",
+ "state": "running",
+ "startedAt": 1795879727677,
+ "lastUpdate": 1795882443702,
+ "cwd": "/home/u",
+ "sessionRoot": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187",
+ "pid": 1690783,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "steps": [
+  {
+   "agent": "worker",
+   "sessionName": "worker: Build stdio Talk lane",
+   "label": "Build stdio Talk lane",
+   "workflowKey": "lane",
+   "parentWorkflowRunId": "2fb228d6-b0bd-4c1e-a3d0-7a2ad64486a7",
+   "status": "completed",
+   "startedAt": 1795879727748,
+   "runId": "00e8a399-d84a-4ccd-90b8-780a8118ffc6",
+   "async": true,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/00e8a399-d84a-4ccd-90b8-780a8118ffc6/run-0/session.jsonl",
+   "durationMs": 2715931,
+   "tokens": {
+    "input": 122,
+    "output": 47710,
+    "total": 47832
+   },
+   "turnCount": 61
+  },
+  {
+   "agent": "worker",
+   "sessionName": "worker: Restore voice overlay",
+   "label": "Restore voice overlay",
+   "workflowKey": "desktop",
+   "parentWorkflowRunId": "2fb228d6-b0bd-4c1e-a3d0-7a2ad64486a7",
+   "status": "completed",
+   "startedAt": 1795879727763,
+   "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+   "async": true,
+   "durationMs": 361884,
+   "reused": true,
+   "tokens": {
+    "input": 94,
+    "output": 60621,
+    "total": 60715
+   },
+   "turnCount": 47
+  },
+  {
+   "agent": "worker",
+   "sessionName": "worker: Prove call end to end",
+   "label": "Prove call end to end",
+   "workflowKey": "integrate",
+   "parentWorkflowRunId": "2fb228d6-b0bd-4c1e-a3d0-7a2ad64486a7",
+   "status": "running",
+   "startedAt": 1795882443685,
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/cb21cc36-42f4-405c-b03b-380e779232bc/run-0/session.jsonl",
+   "async": true,
+   "runId": "cb21cc36-42f4-405c-b03b-380e779232bc"
+  }
+ ],
+ "workflow": {
+  "trace": [
+   {
+    "operation": "run",
+    "key": "lane",
+    "state": "started",
+    "label": "Build stdio Talk lane",
+    "agent": "worker"
+   },
+   {
+    "operation": "run",
+    "key": "desktop",
+    "state": "started",
+    "label": "Restore voice overlay",
+    "agent": "worker"
+   },
+   {
+    "operation": "run",
+    "key": "desktop",
+    "state": "completed",
+    "durationMs": 361884,
+    "label": "Restore voice overlay",
+    "agent": "worker",
+    "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+    "reused": true
+   },
+   {
+    "operation": "run",
+    "key": "lane",
+    "state": "completed",
+    "durationMs": 2715931,
+    "label": "Build stdio Talk lane",
+    "agent": "worker",
+    "runId": "00e8a399-d84a-4ccd-90b8-780a8118ffc6"
+   },
+   {
+    "operation": "run",
+    "key": "integrate",
+    "state": "started",
+    "label": "Prove call end to end",
+    "agent": "worker"
+   }
+  ],
+  "reusedFrom": "c031d932-aee9-44a3-9d79-ec088e283378",
+  "resumeOrigin": {
+   "sourceRunId": "c031d932-aee9-44a3-9d79-ec088e283378",
+   "attempt": 0
+  }
+ },
+ "workflowChildren": {
+  "version": 1,
+  "parentToolCallId": "933b6c12-fa22-4185-9a62-0e4c34a7f3ac",
+  "workflowRunId": "2fb228d6-b0bd-4c1e-a3d0-7a2ad64486a7",
+  "inventoryComplete": false,
+  "workflowState": "running",
+  "children": [
+   {
+    "childId": "lane",
+    "state": "completed",
+    "runId": "00e8a399-d84a-4ccd-90b8-780a8118ffc6",
+    "agent": "worker",
+    "sessionName": "worker: Build stdio Talk lane",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/00e8a399-d84a-4ccd-90b8-780a8118ffc6/run-0/session.jsonl"
+   },
+   {
+    "childId": "desktop",
+    "state": "completed",
+    "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+    "agent": "worker",
+    "sessionName": "worker: Restore voice overlay"
+   },
+   {
+    "childId": "integrate",
+    "state": "running",
+    "runId": "cb21cc36-42f4-405c-b03b-380e779232bc",
+    "agent": "worker",
+    "sessionName": "worker: Prove call end to end",
+    "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/cb21cc36-42f4-405c-b03b-380e779232bc/run-0/session.jsonl"
+   }
+  ]
+ },
+ "turnCount": 108,
+ "currentStep": 2
+}

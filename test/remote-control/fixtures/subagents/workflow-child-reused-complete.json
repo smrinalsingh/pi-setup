@@ -1,0 +1,100 @@
+{
+ "lifecycleArtifactVersion": 3,
+ "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+ "toolCallId": "09b9f614-47cd-4c8b-a1df-3f56d32684db",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187.jsonl",
+ "mode": "single",
+ "state": "complete",
+ "lastActivityAt": 1795880089259,
+ "startedAt": 1795879347589,
+ "lastUpdate": 1795880089341,
+ "timeoutMs": 1800000,
+ "deadlineAt": 1795881146880,
+ "pid": 134151,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "cwd": "/home/u/.local/share/gnome-shell/extensions/homelab-fleet@u.local",
+ "currentStep": 0,
+ "chainStepCount": 1,
+ "parallelGroups": [],
+ "parentWorkflowRunId": "c031d932-aee9-44a3-9d79-ec088e283378",
+ "workflowKey": "desktop",
+ "processTerminal": {
+  "version": 1,
+  "state": "observed",
+  "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+  "runnerProcessInstanceId": "b442c93c-113b-454a-be24-1a48d9df767e",
+  "observedAt": 1795880089362,
+  "instances": [
+   {
+    "kind": "runner",
+    "processInstanceId": "b442c93c-113b-454a-be24-1a48d9df767e",
+    "closeObservedAt": 1795880089362,
+    "exitCode": 0,
+    "signal": null
+   }
+  ],
+  "resumeDisposition": "resumable"
+ },
+ "steps": [
+  {
+   "agent": "worker",
+   "sessionName": "worker: Restore voice overlay",
+   "description": "[prompt redacted]",
+   "context": "fresh",
+   "label": "Restore voice overlay",
+   "status": "complete",
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/run-0/session.jsonl",
+   "transcriptPath": "/home/u/.pi/agent/sessions/--home-u--/subagent-artifacts/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6_worker_transcript.jsonl",
+   "model": "cliproxy/claude-opus-5-5",
+   "contextLimit": 1000000,
+   "thinking": "xhigh",
+   "requestedModel": "cliproxy/claude-opus-5-5:xhigh",
+   "recentTools": [],
+   "recentOutput": [
+    "[output removed]"
+   ],
+   "processTerminal": {
+    "version": 1,
+    "runId": "e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+    "childIndex": 0,
+    "runnerProcessInstanceId": "b442c93c-113b-454a-be24-1a48d9df767e",
+    "resumeDisposition": "resumable",
+    "state": "not-started"
+   },
+   "startedAt": 1795879347593,
+   "lastActivityAt": 1795880089259,
+   "turnCount": 47,
+   "launchModel": "cliproxy/claude-opus-5-5:xhigh",
+   "resolvedModel": {
+    "provider": "cliproxy",
+    "model": "claude-opus-5-5"
+   },
+   "tokens": {
+    "input": 94,
+    "output": 60621,
+    "total": 60715,
+    "window": 141238,
+    "windowPeak": 141238
+   },
+   "toolCount": 49,
+   "activityState": "active_long_running",
+   "endedAt": 1795880089340,
+   "durationMs": 741747,
+   "exitCode": 0
+  }
+ ],
+ "artifactsDir": "/home/u/.pi/agent/sessions/--home-u--/subagent-artifacts",
+ "sessionDir": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/async-e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6",
+ "outputFile": "/tmp/pi-subagents-uid-1000/async-subagent-runs/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/output-0.log",
+ "totalTokens": {
+  "input": 94,
+  "output": 60621,
+  "total": 60715,
+  "window": 141238,
+  "windowPeak": 141238
+ },
+ "turnCount": 47,
+ "toolCount": 49,
+ "endedAt": 1795880089341,
+ "sessionFile": "/home/u/.pi/agent/sessions/--home-u--/2026-11-28T09-23-00-330Z_01a22177-0e69-72cd-9491-be8bcf1bd187/e98ca7b8-e8b1-4d89-99db-3b6e4ed91ef6/run-0/session.jsonl"
+}

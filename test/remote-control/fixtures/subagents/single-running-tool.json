@@ -1,0 +1,81 @@
+{
+ "lifecycleArtifactVersion": 3,
+ "runId": "1fcd4f09-e653-4fb7-ad1f-f4c41933ff98",
+ "toolCallId": "rpc-spawn-hhi6mcoey2",
+ "sessionId": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-20-29-562Z_01a222f5-46fa-77f0-b0a7-7435670b9a37.jsonl",
+ "mode": "single",
+ "state": "running",
+ "lastActivityAt": 1795882833884,
+ "startedAt": 1795882832152,
+ "lastUpdate": 1795882833884,
+ "timeoutMs": 1800000,
+ "deadlineAt": 1795884631404,
+ "pid": 543474,
+ "bootId": "104a9057-78a6-45e5-97c6-b803fd9cba90",
+ "cwd": "/home/u/work",
+ "currentStep": 0,
+ "chainStepCount": 1,
+ "parallelGroups": [],
+ "processTerminal": {
+  "version": 1,
+  "state": "pending",
+  "runId": "1fcd4f09-e653-4fb7-ad1f-f4c41933ff98",
+  "runnerProcessInstanceId": "b748b310-7063-4d40-bb18-e6fa3039e8c1"
+ },
+ "steps": [
+  {
+   "agent": "delegate",
+   "sessionName": "delegate: longone",
+   "description": "[prompt redacted]",
+   "context": "fresh",
+   "label": "longone",
+   "status": "running",
+   "sessionFile": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-20-29-562Z_01a222f5-46fa-77f0-b0a7-7435670b9a37/1fcd4f09-e653-4fb7-ad1f-f4c41933ff98/run-0/session.jsonl",
+   "transcriptPath": "/home/u/.pi/agent/sessions/--home-u-work--/subagent-artifacts/1fcd4f09-e653-4fb7-ad1f-f4c41933ff98_delegate_transcript.jsonl",
+   "model": "cliproxy/claude-haiku-4-5-20251001",
+   "contextLimit": 200000,
+   "recentTools": [],
+   "recentOutput": [
+    "[output removed]"
+   ],
+   "processTerminal": {
+    "version": 1,
+    "state": "pending",
+    "runId": "1fcd4f09-e653-4fb7-ad1f-f4c41933ff98",
+    "runnerProcessInstanceId": "b748b310-7063-4d40-bb18-e6fa3039e8c1"
+   },
+   "startedAt": 1795882832155,
+   "lastActivityAt": 1795882833884,
+   "turnCount": 1,
+   "resolvedModel": {
+    "provider": "cliproxy",
+    "model": "claude-haiku-4-5-20251001"
+   },
+   "tokens": {
+    "input": 4078,
+    "output": 140,
+    "total": 4218,
+    "window": 4078,
+    "windowPeak": 4078
+   },
+   "toolCount": 1,
+   "currentTool": "bash",
+   "currentToolArgs": "sleep 60",
+   "currentToolStartedAt": 1795882833880
+  }
+ ],
+ "artifactsDir": "/home/u/.pi/agent/sessions/--home-u-work--/subagent-artifacts",
+ "sessionDir": "/home/u/.pi/agent/sessions/--home-u-work--/2026-11-28T16-20-29-562Z_01a222f5-46fa-77f0-b0a7-7435670b9a37/1fcd4f09-e653-4fb7-ad1f-f4c41933ff98/async-1fcd4f09-e653-4fb7-ad1f-f4c41933ff98",
+ "outputFile": "/tmp/pi-subagents-uid-1000/async-subagent-runs/1fcd4f09-e653-4fb7-ad1f-f4c41933ff98/output-0.log",
+ "totalTokens": {
+  "input": 4078,
+  "output": 140,
+  "total": 4218,
+  "window": 4078,
+  "windowPeak": 4078
+ },
+ "turnCount": 1,
+ "toolCount": 1,
+ "currentTool": "bash",
+ "currentToolStartedAt": 1795882833880
+}

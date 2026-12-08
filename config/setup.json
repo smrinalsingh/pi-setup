@@ -1,0 +1,36 @@
+{
+  "$comment": "Read by bootstrap.mjs and extensions/setup-check.ts. 'seedSettings' are only written when missing unless bootstrap is run with --force-settings. The default provider/model and 'hermes' overrides only apply with a machine-local CLIProxy config.",
+  "packages": [
+    "npm:pi-hermes-memory",
+    "git:github.com/smrinalsingh/pi-setup",
+    "git:github.com/smrinalsingh/pi-droid-ui",
+    "npm:pi-subagents"
+  ],
+  "legacyPackages": [
+    "../../projects/pi-droid-ui",
+    "../../projects/pi-setup"
+  ],
+  "legacyFiles": [
+    "extensions/cliproxyapi.ts",
+    "extensions/websearch.ts",
+    "pi-hermes-memory/skills/cliproxy-add-provider-models",
+    "pi-hermes-memory/skills/pi-setup-release"
+  ],
+  "seedSettings": {
+    "defaultProvider": "cliproxy",
+    "defaultModel": "claude-opus-5-5",
+    "theme": "droid",
+    "images": {
+      "blockImages": false
+    }
+  },
+  "hermes": {
+    "llmModelOverride": [
+      "cliproxy/claude-sonnet-5-5",
+      "cliproxy/gemini-3.5-flash-lite"
+    ],
+    "childExtensionPaths": [
+      "{{PKG}}/extensions/cliproxyapi.ts"
+    ]
+  }
+}
