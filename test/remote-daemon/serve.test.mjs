@@ -7,8 +7,10 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CONFIG_FILE, saveConfig } from '../../lib/remote-control/config.ts';
 import { markerDirectory, markerPath, privateDirectory } from '../../lib/remote-control/takeover-local.mjs';
+import { STATUS_FILE } from '../../lib/remote-daemon/status.mjs';
 import { saveDaemonConfig } from '../../lib/remote-daemon/storage.mjs';
 import { AUTH_LIMIT, FRAME_LIMIT } from '../../lib/remote-daemon/wire.mjs';
+import { startFakeTunnel } from '../remote-control/fake-tunnel.mjs';
 import { tlsFixture, tlsSkip } from '../remote-control/tls-fixture.mjs';
 import { startHub, until } from './fake-hub.mjs';
 import { forkingPi, runtimeSandbox } from './runtime-sandbox.mjs';
@@ -65,6 +67,42 @@ test('serve: wrong TLS pin sends no bytes; changing only the saved pin connects 
 		assert.ok((await peer.cmd({ t: 'sessions', folder: peer.auth.folders[0].id })).ok);
 		assert.ok(tls.connections.at(-1).bytes > 0, 'the pinned connection carries the upgrade and auth');
 	} finally { await daemon.stop(); }
+});
+
+test('serve: the daemon reports tunnel refusal, upgrade failure and timeout, then authenticates with a device proof', { skip: tlsSkip }, async t => {
+	const s = runtimeSandbox(t);
+	const tls = tlsFixture(t);
+	const token = 'secret-local-only';
+	const hub = await startHub(0, token, tls.serverFor); t.after(() => hub.stop());
+	const devices = new Map([['d_local', { token }]]);
+	const refused = await startFakeTunnel(t);
+	const unavailable = await startFakeTunnel(t, { devices, status: 502 });
+	const stalled = await startFakeTunnel(t, { devices, stallUpgrade: true });
+	const tunnel = await startFakeTunnel(t, { port: hub.port, devices, path: '/pi/tunnel' });
+	s.pair(refused.url, tls.pin);
+	const daemon = launch(s);
+	try {
+		await until(() => daemon.log().includes(`could not reach the hub tunnel: HTTP 403 on WebSocket upgrade; the hub tunnel refused the connection (credential refused, too many attempts, or proxy policy) (${refused.url}/tunnel)`), 'daemon tunnel refusal');
+		s.pair(unavailable.url, tls.pin);
+		await until(() => daemon.log().includes(`could not reach the hub tunnel: HTTP 502 on WebSocket upgrade (${unavailable.url}/tunnel)`), 'daemon outer upgrade error');
+		s.pair(stalled.url, tls.pin);
+		await until(() => stalled.pendingUpgrades.size === 1, 'daemon outer upgrade started');
+		await until(() => daemon.log().includes(`could not reach the hub tunnel: WebSocket upgrade timed out (${stalled.url}/tunnel)`), 'daemon outer upgrade timeout', 15_000);
+		assert.deepEqual(tls.connections, []);
+		s.pair(`${tunnel.url}/pi`, tls.pin);
+		const peer = await hub.peer('/daemon');
+		assert.equal(peer.auth.role, 'daemon');
+		assert.ok((await peer.cmd({ t: 'sessions', folder: peer.auth.folders[0].id })).ok);
+		assert.deepEqual(tunnel.requests.map(r => r.url), ['/pi/tunnel']);
+		assert.ok(tls.connections[0].bytes > 0);
+		const status = readFileSync(join(s.dir, STATUS_FILE), 'utf8');
+		assert.equal(JSON.parse(status).hub, 'connected');
+		for (const { headers } of [...refused.requests, ...unavailable.requests, ...stalled.requests, ...tunnel.requests]) {
+			const proof = headers['x-pi-tunnel'];
+			assert.ok(proof && !daemon.log().includes(proof) && !status.includes(proof), 'daemon does not expose proofs in logs or status');
+		}
+	} finally { await daemon.stop(); }
+	await until(() => tunnel.peers[0].closed, 'daemon tunnel closed');
 });
 
 test('serve: takeover advertises the complete capped folder list and interrupted rows within frame limits', async t => {

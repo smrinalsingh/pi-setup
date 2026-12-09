@@ -1,7 +1,8 @@
 // `POST /pair` and `POST /unpair` against the hub (DESIGN.md §6.1, §24.2). No Origin header or redirects.
 import type { IncomingMessage } from "node:http";
-import type { HubUrl } from "./config.ts";
+import { normalizePairingCode, normalizePairingTicket, type HubUrl } from "./config.ts";
 import { HubPinMismatchError, pinnedHubRequest } from "./hub-tls.ts";
+import { HubTunnelError, type DeviceTunnelCredentials, type HubTunnelTarget } from "./hub-tunnel.ts";
 import { cleanHubText } from "./status.ts";
 
 type JsonResult = { status: number; ok: boolean; body: any };
@@ -30,15 +31,19 @@ async function readJson(chunks: AsyncIterable<Uint8Array> | null, destroy?: () =
 	return {};
 }
 
-async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPin: string | undefined, readBody: boolean): Promise<JsonResult> {
+async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPin: string | undefined, readBody: boolean, tunnel?: HubTunnelTarget): Promise<JsonResult> {
+	let tunnelError: HubTunnelError | undefined;
 	const res = await new Promise<IncomingMessage>((resolve, reject) => {
 		const req = pinnedHubRequest(url, hubPin, {
 			method: "POST",
 			headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
 			signal,
-		});
+		}, tunnel);
 		req.once("response", resolve);
-		req.once("error", reject);
+		req.once("error", (err) => {
+			if (err instanceof HubTunnelError) tunnelError = err;
+			reject(err);
+		});
 		req.end(body);
 	});
 	const status = res.statusCode!;
@@ -47,7 +52,10 @@ async function postPinnedJson(url: URL, body: string, signal: AbortSignal, hubPi
 		throw new Error("hub redirected the request");
 	}
 	if (!readBody) res.destroy();
-	return { status, ok: status >= 200 && status < 300, body: readBody ? await readJson(res, () => res.destroy()) : {} };
+	const json = readBody ? await readJson(res, () => res.destroy()) : {};
+	// After headers, Node reports an interrupted body separately from the transport error on the request.
+	if (readBody && !res.complete && tunnelError) throw tunnelError;
+	return { status, ok: status >= 200 && status < 300, body: json };
 }
 
 export async function postJson(url: string, body: object, timeoutMs: number, hubPin?: string, readBody = true): Promise<JsonResult> {
@@ -66,6 +74,14 @@ export async function postJson(url: string, body: object, timeoutMs: number, hub
 	return { status: res.status, ok: res.ok, body: readBody ? await readJson(res.body) : {} };
 }
 
+function postHubJson({ base, hubPin, tunnelUrl }: HubUrl, path: "/pair" | "/unpair", body: PairRequest | DeviceTunnelCredentials, timeoutMs: number, readBody = true): Promise<JsonResult> {
+	if (!tunnelUrl) return postJson(`${base}${path}`, body, timeoutMs, hubPin, readBody);
+	const credentials = "code" in body ? { ticket: body.code } : body;
+	const url = new URL(path, base);
+	url.protocol = "https:";
+	return postPinnedJson(url, JSON.stringify(body), AbortSignal.timeout(timeoutMs), hubPin, readBody, { url: tunnelUrl, credentials });
+}
+
 export type PairRequest = { code: string; name: string; platform: string; user: string; piVersion: string };
 export type PairResult = { deviceId: string; token: string; hubName?: string };
 
@@ -77,13 +93,23 @@ const errText = (err: unknown): string => {
 };
 
 /** Pairs this device. Every error message is safe to show in the terminal. */
-export async function requestPairing({ base, hubPin }: HubUrl, req: PairRequest, timeoutMs = 10_000): Promise<PairResult> {
+export async function requestPairing(hub: HubUrl, req: PairRequest, timeoutMs = 10_000): Promise<PairResult> {
+	const code = normalizePairingCode(req.code);
+	if (!code) throw new Error("expected an 8-character pairing code or a 26-character From anywhere ticket");
+	const ticket = normalizePairingTicket(code);
+	if (hub.tunnelUrl && !ticket) {
+		throw new Error("From anywhere pairing needs the long code from the From anywhere command");
+	}
+	// Do not persist or display a ticket that the hub accidentally echoes in its response.
+	const ticketSymbols = ticket?.replaceAll("-", "");
+	const echoesTicket = (value: unknown) => ticketSymbols !== undefined && typeof value === "string"
+		&& cleanHubText(value, value.length).toUpperCase().replace(/[\s-]/g, "").includes(ticketSymbols);
 	let res: JsonResult;
 	try {
-		res = await postJson(`${base}/pair`, req, timeoutMs, hubPin);
+		res = await postHubJson(hub, "/pair", { ...req, code }, timeoutMs);
 	} catch (err) {
-		if (err instanceof HubPinMismatchError) throw err;
-		throw new Error(`cannot reach the hub at ${base}: ${cleanHubText(errText(err))}`);
+		if (err instanceof HubPinMismatchError || err instanceof HubTunnelError) throw err;
+		throw new Error(`cannot reach the hub at ${hub.base}: ${cleanHubText(errText(err))}`);
 	}
 	const body = res.body;
 	if (res.status === 403) throw new Error("pairing code is invalid or expired. Create a new one in Home Assistant → Pi → Devices → Add device");
@@ -91,20 +117,20 @@ export async function requestPairing({ base, hubPin }: HubUrl, req: PairRequest,
 		const retry = typeof body.retryAfter === "number" && Number.isFinite(body.retryAfter) ? Math.ceil(body.retryAfter) : "a few";
 		throw new Error(`too many failed pairing attempts; retry in ${retry} s`);
 	}
-	if (!res.ok || typeof body.deviceId !== "string" || typeof body.token !== "string") {
-		const detail = cleanHubText(body.error, 100);
+	if (!res.ok || typeof body.deviceId !== "string" || typeof body.token !== "string" || echoesTicket(body.deviceId) || echoesTicket(body.token)) {
+		const detail = echoesTicket(body.error) ? "" : cleanHubText(body.error, 100);
 		throw new Error(`pairing failed (HTTP ${res.status}${detail ? ` ${detail}` : ""})`);
 	}
-	const hubName = cleanHubText(body.hubName, 100);
+	const hubName = echoesTicket(body.hubName) ? "" : cleanHubText(body.hubName, 100);
 	return { deviceId: body.deviceId, token: body.token, ...(hubName ? { hubName } : {}) };
 }
 
-/** Best-effort revocation; true when the hub confirmed it. Report a pin mismatch to the terminal. */
-export async function requestUnpair({ base, hubPin }: HubUrl, creds: { deviceId: string; token: string }, timeoutMs = 5_000): Promise<boolean> {
+/** Best-effort revocation; true when the hub confirmed it. Report pin and tunnel failures to the terminal. */
+export async function requestUnpair(hub: HubUrl, creds: DeviceTunnelCredentials, timeoutMs = 5_000): Promise<boolean> {
 	try {
-		return (await postJson(`${base}/unpair`, creds, timeoutMs, hubPin, false)).ok;
+		return (await postHubJson(hub, "/unpair", creds, timeoutMs, false)).ok;
 	} catch (err) {
-		if (err instanceof HubPinMismatchError) throw err;
+		if (err instanceof HubPinMismatchError || err instanceof HubTunnelError) throw err;
 		return false;
 	}
 }

@@ -55,6 +55,7 @@ test("a redirecting hub never gets the credentials re-sent elsewhere (redirect: 
 	await assert.rejects(requestPairing(endpoint, pairReq, 2000), /cannot reach the hub/);
 	assert.equal(await requestUnpair(endpoint, { deviceId: "d_1", token: "secret" }, 2000), false);
 	assert.deepEqual(seen.map((s) => s.path), ["/pair", "/unpair"], "the redirect target was never contacted");
+	assert.ok(seen.every(s => s.headers["x-pi-tunnel"] === undefined));
 });
 
 test("requestPairing: success, and the hub name has control characters removed", async () => {
@@ -62,6 +63,28 @@ test("requestPairing: success, and the hub name has control characters removed",
 	assert.deepEqual(await requestPairing(endpoint, pairReq, 2000), { deviceId: "d_0123456789ab", token: "tok", hubName: "Ho[2Jme" });
 	reply = respond(200, { deviceId: "d_0123456789ab", token: "tok", hubName: "\x1b" });
 	assert.deepEqual(await requestPairing(endpoint, pairReq, 2000), { deviceId: "d_0123456789ab", token: "tok" });
+});
+
+test("requestPairing sends a ticket as code over direct HTTP without a tunnel proof", async () => {
+	seen = [];
+	reply = respond(200, { deviceId: "d_0123456789ab", token: "tok" });
+	await requestPairing(endpoint, { ...pairReq, code: " k7qf3mxd-r2c5t6v ywz8a b fghjk " }, 2000);
+	assert.deepEqual(seen.map(s => s.path), ["/pair"]);
+	assert.equal(seen[0].headers["x-pi-tunnel"], undefined);
+	assert.deepEqual(JSON.parse(seen[0].body), { ...pairReq, code: "K7QF3-MXDR2-C5T6V-YWZ8A-BFGHJK" });
+});
+
+test("requestPairing does not surface a ticket echoed by the hub", async () => {
+	const code = "K7QF3-MXDR2-C5T6V-YWZ8A-BFGHJK";
+	const creds = { deviceId: "d_0123456789ab", token: "tok" };
+	const echoed = code.toLowerCase().replaceAll("-", " ");
+	const req = { ...pairReq, code };
+	reply = respond(500, { error: `failed to redeem ${echoed}` });
+	await assert.rejects(requestPairing(endpoint, req, 2000), { message: "pairing failed (HTTP 500)" });
+	reply = respond(200, { ...creds, hubName: `Pi ${echoed}` });
+	assert.deepEqual(await requestPairing(endpoint, req, 2000), creds);
+	reply = respond(200, { ...creds, deviceId: code });
+	await assert.rejects(requestPairing(endpoint, req, 2000), { message: "pairing failed (HTTP 200)" });
 });
 
 test("requestPairing errors are fixed texts or cleaned hub strings", async () => {

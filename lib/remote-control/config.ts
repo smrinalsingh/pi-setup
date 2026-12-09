@@ -88,7 +88,7 @@ export function withoutCredentials(cfg: RcConfig): RcConfig {
 	return { version: 1, ...(cfg.hubUrl ? { hubUrl: cfg.hubUrl } : {}), ...(cfg.hubPin ? { hubPin: cfg.hubPin } : {}), autoEnable: cfg.autoEnable };
 }
 
-export type HubUrl = { base: string; ws: string; hubPin?: string };
+export type HubUrl = { base: string; ws: string; hubPin?: string; tunnelUrl?: string };
 
 /** Accept only the canonical, unpadded base64url encoding of a 32-byte SHA-256 digest. */
 export function parseHubPin(pin: unknown): Buffer | undefined {
@@ -102,43 +102,67 @@ export function parseHubPin(pin: unknown): Buffer | undefined {
 export function normalizeHubUrl(input: string, savedPin?: string): HubUrl {
 	let s = String(input ?? "").trim();
 	if (!s) throw new Error("hub URL is empty");
-	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `http://${s}`;
+	// Classify the scheme even if URL would strip embedded tabs or line breaks.
+	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(s.replace(/[\t\r\n]/g, ""))?.[1];
+	const supported = /^(?:https?|wss?)$/i.test(scheme ?? "");
+	// A numeric port can belong to a LAN host, but never reinterpret a known scheme as a host.
+	const bareHostPort = /^[a-z][a-z0-9.-]*:\d+(?:[/?#]|$)/i.test(s);
+	if (supported || (scheme && !bareHostPort)) {
+		// URL alone silently repairs missing or extra slashes in special schemes.
+		if (!/^(?:https?|wss?):\/\/[^/\\?#\s]+(?:[/?#]|$)/i.test(s)) {
+			throw new Error("invalid hub URL: use http://, https://, ws:// or wss:// followed by a host");
+		}
+	} else {
+		s = `http://${s}`;
+	}
 	let u: URL;
 	try {
 		u = new URL(s);
 	} catch {
 		throw new Error(`invalid hub URL: ${input}`);
 	}
-	if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`hub URL must be http:// or https://: ${input}`);
+	const tunnel = u.protocol === "ws:" || u.protocol === "wss:";
+	const tls = tunnel || u.protocol === "https:";
+	if (!tls && u.protocol !== "http:") throw new Error(`hub URL must be http://, https://, ws:// or wss://: ${input}`);
 	const fragment = s.indexOf("#");
-	const https = u.protocol === "https:";
 	const hubPin = fragment < 0 ? savedPin : s.slice(fragment + 1);
-	if (https) {
-		if (hubPin === undefined) throw new Error(`https:// requires a pinned hub key; ${HUB_PIN_REQUIRED}`);
+	if (tls) {
+		if (hubPin === undefined) throw new Error(`${u.protocol}// requires a pinned hub key; ${HUB_PIN_REQUIRED}`);
 		if (!parseHubPin(hubPin) || (fragment >= 0 && savedPin !== undefined)) {
 			throw new Error(`invalid hub TLS pin; ${HUB_PIN_REQUIRED}`);
 		}
 	} else if (hubPin !== undefined) {
-		throw new Error("hub URL fragments and TLS pins are only allowed with https://");
+		throw new Error("hub URL fragments and TLS pins are only allowed with https://, ws:// or wss://");
 	}
 	const path = u.pathname.replace(/\/+$/, "");
 	const base = `${u.protocol}//${u.host}${path}`;
-	return { base, ws: `${https ? "wss:" : "ws:"}//${u.host}${path}/agent`, ...(hubPin ? { hubPin } : {}) };
+	// The public path prefix belongs to the outer request, not the hub's TLS listener.
+	const ws = `${tls ? "wss:" : "ws:"}//${u.host}${tunnel ? "" : path}/agent`;
+	return { base, ws, ...(hubPin ? { hubPin } : {}), ...(tunnel ? { tunnelUrl: `${base}/tunnel` } : {}) };
 }
 
 export function hubTransportLabel(hubUrl: string, hubPin?: string): string {
 	try {
 		const hub = normalizeHubUrl(hubUrl, hubPin);
-		return hub.hubPin ? `TLS, pinned ${hub.hubPin.slice(0, 15)}…` : "plain HTTP (LAN)";
+		if (!hub.hubPin) return "plain HTTP (LAN)";
+		const via = hub.tunnelUrl ? ` via tunnel ${new URL(hub.tunnelUrl).host}` : "";
+		return `TLS${via}, pinned ${hub.hubPin.slice(0, 15)}…`;
 	} catch {
 		return "invalid hub pairing (pair again with /rc pair)";
 	}
 }
 
-const CODE_ALPHABET = /^[ABCDEFGHJKMNPQRSTVWXYZ23456789]{8}$/;
+const PAIRING_ALPHABET = /^[ABCDEFGHJKMNPQRSTVWXYZ23456789]+$/;
 
-/** Case-insensitive, `-` and spaces ignored. Returns `XXXX-XXXX`, or undefined when it cannot be a valid code. */
+/** Case-insensitive, `-` and spaces ignored. Returns the canonical grouped code or ticket. */
 export function normalizePairingCode(input: string): string | undefined {
 	const s = String(input ?? "").toUpperCase().replace(/[\s-]/g, "");
-	return CODE_ALPHABET.test(s) ? `${s.slice(0, 4)}-${s.slice(4)}` : undefined;
+	if (!PAIRING_ALPHABET.test(s)) return;
+	if (s.length === 8) return `${s.slice(0, 4)}-${s.slice(4)}`;
+	if (s.length === 26) return `${s.slice(0, 5)}-${s.slice(5, 10)}-${s.slice(10, 15)}-${s.slice(15, 20)}-${s.slice(20)}`;
+}
+
+export function normalizePairingTicket(input: string): string | undefined {
+	const code = normalizePairingCode(input);
+	return code?.length === 30 ? code : undefined;
 }

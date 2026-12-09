@@ -32,7 +32,7 @@ test("a pinned TLS hub accepts pairing, agent WebSocket auth and unpairing; ordi
 		await conn.stop("off");
 		assert.ok(await requestUnpair(endpoint, { deviceId, token }));
 		assert.deepEqual(hub.requests.map((r: any) => r.path), ["/pair", "/agent", "/unpair"]);
-		assert.ok(hub.requests.every((r: any) => r.headers.origin === undefined));
+		assert.ok(hub.requests.every((r: any) => r.headers.origin === undefined && r.headers["x-pi-tunnel"] === undefined));
 		assert.equal(tls.connections.length, 3, "each request uses a separate TLS connection");
 		assert.ok(tls.connections.every((p) => p.version === "TLSv1.3" && p.bytes > 0));
 		await assert.rejects(fetch(`${hub.url}/health`), (err: Error) => (err.cause as NodeJS.ErrnoException)?.code === "DEPTH_ZERO_SELF_SIGNED_CERT");

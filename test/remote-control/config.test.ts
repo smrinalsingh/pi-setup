@@ -96,11 +96,21 @@ test("withoutCredentials keeps hubUrl and autoEnable only", () => {
 test("normalizeHubUrl derives the agent WebSocket URL", () => {
 	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
 	assert.deepEqual(normalizeHubUrl("http://192.0.2.10:8377/"), { base: "http://192.0.2.10:8377", ws: "ws://192.0.2.10:8377/agent" });
+	assert.deepEqual(normalizeHubUrl("10.0.0.5:8377"), { base: "http://10.0.0.5:8377", ws: "ws://10.0.0.5:8377/agent" });
+	assert.deepEqual(normalizeHubUrl("hub"), { base: "http://hub", ws: "ws://hub/agent" });
+	assert.deepEqual(normalizeHubUrl("hub:8377"), { base: "http://hub:8377", ws: "ws://hub:8377/agent" });
 	assert.deepEqual(normalizeHubUrl("hub.example:8377"), { base: "http://hub.example:8377", ws: "ws://hub.example:8377/agent" });
 	assert.deepEqual(normalizeHubUrl("http://h/pi/"), { base: "http://h/pi", ws: "ws://h/pi/agent" });
 	assert.throws(() => normalizeHubUrl("ftp://h"), /http/);
 	assert.throws(() => normalizeHubUrl(""), /empty/);
 	assert.throws(() => normalizeHubUrl("http://"), /invalid/);
+});
+
+test("normalizeHubUrl rejects malformed and unsupported schemes before assuming LAN HTTP", () => {
+	for (const malformed of ["wss:/host", "wss:host", " WSS:/host ", "w\tss:/host", "wss:8377", "https:/x", "http:host", "ws:",
+		"wss:///host", "wss://\\host", "https://", "foo:/host", "foo:host", "git+ssh://host", "ftp://host"]) {
+		assert.throws(() => normalizeHubUrl(malformed), /invalid hub URL: use http:\/\/, https:\/\/, ws:\/\/ or wss:\/\//, malformed);
+	}
 });
 
 const hubPin = `sha256/${Buffer.alloc(32, 0xff).toString("base64url")}`;
@@ -114,6 +124,21 @@ test("normalizeHubUrl extracts a TLS pin verbatim and omits the fragment from re
 	assert.throws(() => normalizeHubUrl(`http://h/#${hubPin}`), /only allowed with https/);
 	assert.throws(() => normalizeHubUrl("http://h/#"), /only allowed with https/);
 	assert.throws(() => normalizeHubUrl("http://h/", hubPin), /only allowed with https/);
+});
+
+test("normalizeHubUrl requires a canonical pin for ws/wss and keeps the path prefix on the outer upgrade only", () => {
+	for (const scheme of ["ws", "wss"]) {
+		const base = `${scheme}://hub.example:8443/pi`;
+		const tunnel = { base, ws: "wss://hub.example:8443/agent", hubPin, tunnelUrl: `${base}/tunnel` };
+		assert.deepEqual(normalizeHubUrl(`${base}//#${hubPin}`), tunnel);
+		assert.deepEqual(normalizeHubUrl(base, hubPin), tunnel);
+		assert.equal(normalizeHubUrl(`${scheme}://hub.example#${hubPin}`).tunnelUrl, `${scheme}://hub.example/tunnel`);
+		assert.throws(() => normalizeHubUrl(base), /requires a pinned hub key; add the #sha256\/… part from Add device/);
+		assert.throws(() => normalizeHubUrl(`${base}#`), /invalid hub TLS pin/);
+		assert.throws(() => normalizeHubUrl(`${base}#${hubPin}=`), /invalid hub TLS pin/);
+		assert.throws(() => normalizeHubUrl(`${base}#${hubPin}`, hubPin), /invalid hub TLS pin/);
+		assert.throws(() => normalizeHubUrl(`${scheme}://`), /invalid hub URL/);
+	}
 });
 
 test("parseHubPin rejects non-canonical encodings, including URL rewriting", () => {
@@ -141,6 +166,15 @@ test("normalizePairingCode is case-insensitive and ignores dashes and spaces", (
 	assert.equal(normalizePairingCode("K7QF-3MX"), undefined);
 	assert.equal(normalizePairingCode("K7QF-3MXO"), undefined, "O is not in the alphabet");
 	assert.equal(normalizePairingCode("K7QF-3MX1"), undefined, "1 is not in the alphabet");
+});
+
+test("normalizePairingCode groups a 26-character ticket using the code alphabet", () => {
+	const ticket = "K7QF3-MXDR2-C5T6V-YWZ8A-BFGHJK";
+	assert.equal(normalizePairingCode(ticket), ticket);
+	assert.equal(normalizePairingCode(" k7qf3mxd-r2c5t6v ywz8a b fghjk "), ticket);
+	assert.equal(normalizePairingCode(ticket.slice(0, -1)), undefined);
+	assert.equal(normalizePairingCode(`${ticket}K`), undefined);
+	assert.equal(normalizePairingCode(ticket.replace("K", "O")), undefined, "O is not in the ticket alphabet either");
 });
 
 test("package setup config ships no default hub URL", () => {

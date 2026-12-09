@@ -109,10 +109,17 @@ To also **start** sessions from the panel when no one is at the machine, see [pi
   `/rc pair CODE` reuses the saved hub address and pin; pairing also attaches the current session.
   To switch a plain pairing to TLS, create a new code and use the full TLS command. You can delete the
   old device entry in Devices. If you reset the hub's TLS key, copy a fresh TLS pairing command.
+- **From anywhere:** if Add device offers this command, copy it instead (for example,
+  `/rc pair wss://pi.example.com#sha256/PIN XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`). The tunnel needs
+  that command's 26-character pairing ticket, not the 8-character LAN code. Direct HTTP or HTTPS
+  accepts either form. No extra client or open router port is needed. The public WebSocket uses
+  normal HTTPS certificate checks and admits clients with a short-lived proof derived from the
+  pairing ticket or device token. Inside it, pi still checks the hub's pinned key. The ticket, token
+  and session data stay inside TLS.
 - `/rc` attaches this session (or shows the status line when attached). `/rc off` detaches it,
   `/rc on` attaches it again. The choice is remembered in the session, so resume and `/reload` keep it.
 - `/rc status` shows connection, hub, device, session, viewers and the last error, including whether the
-  pairing uses TLS (with an abbreviated pin) or plain HTTP.
+  pairing uses direct TLS, TLS via a tunnel (both with an abbreviated pin), or plain HTTP.
 - `/rc auto on` attaches every new interactive session automatically (`/rc auto off` to stop).
 - `/rc settings` opens a small panel with both switches. `/rc unpair` forgets the device.
 - `pi --rc` or `PI_RC=1` attaches a session at start; `PI_RC=0` never attaches at start. `pi -p` and
