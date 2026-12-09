@@ -42,7 +42,7 @@ function publishReady() {
 	const startTick = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[19];
 	const identity = `${readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${startTick}`;
 	// The fake's stop does not delete arbitrary stale bookkeeping injected by the uninstall tests.
-	writeFileSync(statusFile, JSON.stringify({ pid: state.pid, identity, version: '0.17.0', hub: fixture('hub-state') || 'connected', hosted: [] }), { mode: 0o600 });
+	writeFileSync(statusFile, JSON.stringify({ pid: state.pid, identity, version: '0.18.0', hub: fixture('hub-state') || 'connected', hosted: [] }), { mode: 0o600 });
 	chmodSync(statusFile, 0o600);
 }
 if (cmd === 'loginctl') {

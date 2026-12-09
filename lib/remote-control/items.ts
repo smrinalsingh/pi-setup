@@ -138,6 +138,11 @@ export function noteItem(id: string, ts: number, sub: "compaction" | "branch" | 
 	return { id, k: "note", ts, sub, title, text };
 }
 
+/** §25: a pi notification (`ctx.ui.notify`) shown in the panel only; it is not a branch entry. */
+export function noticeItem(id: string, ts: number, level: "info" | "warning" | "error", text: string): Item {
+	return { id, k: "note", ts, sub: "notice", level, title: level === "info" ? "Notice" : level === "warning" ? "Warning" : "Error", text };
+}
+
 /** A custom message's own one-line headline (`details.title`, as shells' `shell-event` sets it), else its type. */
 function customTitle(msg: Any): string {
 	const own = msg.details?.title;

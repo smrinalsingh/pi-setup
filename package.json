@@ -1,6 +1,6 @@
 {
   "name": "pi-setup",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "private": true,
   "description": "Mrinal's personal pi setup: CLIProxyAPI provider, web search/fetch tools, setup drift check, skills, and a bootstrap for new machines.",
   "keywords": ["pi-package"],

@@ -13,6 +13,7 @@ import {
 	fitSnapshot,
 	type Item,
 	noteItem,
+	noticeItem,
 	SNAPSHOT_ITEMS,
 	SNAPSHOT_MAX_BYTES,
 	tailOutput,
@@ -455,6 +456,11 @@ export class Transcript {
 			this.sendPartialSet();
 		}
 		this.toolOut.flushAll();
+	}
+
+	/** §25: a pi notification, live only (a snapshot rebuilt from the branch does not repeat it). */
+	notice(level: "info" | "warning" | "error", text: string, now = Date.now()): void {
+		if (this.opts.attached()) this.send({ t: "add", item: noticeItem(this.nextId(), now, level, text) });
 	}
 
 	/** A `note` item that is not a branch entry (a compaction failure). */

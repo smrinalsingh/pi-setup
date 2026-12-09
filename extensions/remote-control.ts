@@ -129,6 +129,7 @@ import { NOT_AVAILABLE, Subagents } from "../lib/remote-control/subagents.ts";
 import { daemonRequest, moveError } from "../lib/remote-control/takeover-local.mjs";
 import { END_RECEIPT, MOVE_RECEIPT, RELEASE_GATE, SessionEnd, SessionMove, takeSession } from "../lib/remote-control/takeover.ts";
 import { wrapTerminalDialogs } from "../lib/remote-control/terminal-dialogs.ts";
+import { cleanNotice, wrapNotices } from "../lib/remote-control/notices.ts";
 import { Transcript } from "../lib/remote-control/transcript.ts";
 import { WaitingTracker } from "../lib/remote-control/waiting.ts";
 
@@ -285,6 +286,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (ready()) sendState({ dialog: dialogs.state });
 	});
 	let unwrapTerminalDialogs: (() => void) | undefined;
+	let unwrapNotices: (() => void) | undefined;
 	let hostedDialogs: HostedDialogs | undefined;
 	const onHostedDialog = (message: unknown) => hostedDialogs?.receive(message);
 	const closeHostedDialogs = () => {
@@ -1138,6 +1140,13 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	pi.on("session_start", async (e, c) => {
 		ctx = c;
 		disposed = false;
+		if (supportsTerminalControls(c) || (hosted && c.mode === "rpc")) {
+			unwrapNotices?.();
+			unwrapNotices = wrapNotices(VERSION, () => c.ui, (level, text) => {
+				const clean = cleanNotice(text);
+				if (clean) transcript.notice(level, clean);
+			});
+		}
 		if (supportsTerminalControls(c)) {
 			unwrapTerminalDialogs = wrapTerminalDialogs(VERSION, () => c.ui, dialogs, () => prompts.ownPanelOpen,
 				() => console.warn("Pi Remote: could not wrap pi's terminal dialogs; answer them in the terminal."));
@@ -1315,6 +1324,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		closeHostedDialogs();
 		unwrapTerminalDialogs?.();
 		unwrapTerminalDialogs = undefined;
+		unwrapNotices?.();
+		unwrapNotices = undefined;
 		unsubscribeHandoffInput?.();
 		unsubscribeHandoffInput = undefined;
 		if (terminalExitReceipt) process.stdout.write(`\n${terminalExitReceipt}\n`); // Normal TUI shutdown has restored the terminal.
