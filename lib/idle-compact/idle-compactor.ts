@@ -5,6 +5,7 @@ import { hasCompactableHistory } from "./preflight.ts";
 import { acceptSummary, type AnthropicBody, captureBody, inputTokens, providerError, replayBody, summarize, type Summary } from "./replay.ts";
 import { compactedNotice, formatTokens, type IdleCompactionEnd, markIdleCompaction } from "./quiet.ts";
 import { type Settings, tokenFloor } from "./settings.ts";
+import type { IdleCompactionState } from "./state.ts";
 
 const MINUTE = 60_000;
 const LATE_GRACE = 4 * MINUTE;
@@ -66,6 +67,8 @@ export class IdleCompactor {
 	private readonly spend: SpendState;
 	private readonly getPiSettings: ExtensionAPI["getSettings"];
 	private readonly committed: (requestId: string, text: string) => void;
+	private readonly stateChanged: (state: IdleCompactionState) => void;
+	private reportedState: IdleCompactionState = null;
 	private ownerActivityAt = -Infinity;
 	private capture?: Capture;
 	private response?: Response;
@@ -78,7 +81,7 @@ export class IdleCompactor {
 	private closed = false;
 
 	constructor(ctx: ExtensionContext, settings: Settings, time: Clock, getPiSettings: ExtensionAPI["getSettings"],
-		committed: (requestId: string, text: string) => void) {
+		committed: (requestId: string, text: string) => void, stateChanged: (state: IdleCompactionState) => void) {
 		this.manager = ctx.sessionManager;
 		this.sessionId = this.manager.getSessionId();
 		this.settings = settings;
@@ -86,6 +89,15 @@ export class IdleCompactor {
 		this.spend = sessionSpend(this.sessionId);
 		this.getPiSettings = getPiSettings;
 		this.committed = committed;
+		this.stateChanged = stateChanged;
+	}
+
+	private announceState() {
+		const state = this.closed ? null : this.replay || this.commit ? "running" : this.timer ? "armed" : null;
+		if (state !== this.reportedState) {
+			this.reportedState = state;
+			try { this.stateChanged(state); } catch { /* An observer must not interrupt compaction. */ }
+		}
 	}
 
 	get deadline() { return this.timer?.deadline; }
@@ -171,6 +183,7 @@ export class IdleCompactor {
 			if (now < quietAt) return this.record("not committed", this.lateReason(response.requestedAt));
 			this.dispatch(ctx, response, leaf, latest);
 		}) };
+		this.announceState();
 	}
 
 	private skipCustom(entry: ReturnType<ExtensionContext["sessionManager"]["getLeafEntry"]>) {
@@ -180,6 +193,7 @@ export class IdleCompactor {
 
 	private record(state: "not armed" | "not committed", reason: string, cacheRatio?: number) {
 		this.lastResult = { state, reason, cacheRatio };
+		this.announceState();
 	}
 
 	disarm(reason: string, owner = true): void {
@@ -191,6 +205,7 @@ export class IdleCompactor {
 			this.record("not armed", reason);
 		}
 		this.stopAttempt(reason, owner);
+		this.announceState();
 	}
 
 	ownerActivity(): void {
@@ -255,6 +270,7 @@ export class IdleCompactor {
 		const replay: Replay = { model, body, leaf, requestedAt, latest, sent: false, controller: new AbortController(),
 			cancelTimeout: this.time.after(REQUEST_TIMEOUT, () => this.stopReplay(replay, "timed out", false, ctx)) };
 		this.replay = replay;
+		this.announceState();
 		this.beginReplay(ctx, replay);
 	}
 
@@ -289,6 +305,7 @@ export class IdleCompactor {
 		if (!this.detachReplay(replay)) return;
 		replay.controller.abort();
 		this.finishAttempt(replay, reason, owner, ctx);
+		this.announceState();
 	}
 
 	private replayReply(ctx: ExtensionContext, replay: Replay, reply: AssistantMessage) {
@@ -305,6 +322,7 @@ export class IdleCompactor {
 					this.record("not committed", miss, ratio);
 				}
 				replay.finished = true;
+				this.announceState();
 				return;
 			}
 		}
@@ -339,6 +357,7 @@ export class IdleCompactor {
 		const clear = () => {
 			release("ended");
 			if (this.commit === commit) this.commit = undefined;
+			this.announceState();
 		};
 		const fail = (error: Error) => {
 			clear();

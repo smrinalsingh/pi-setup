@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Activity, checkCapacity, commandOf, folderFor, IDLE_MS, parseDaemonConfig, previousSessions, remember, resumeRecord, stopStages } from '../../lib/remote-daemon/policy.mjs';
+import { Activity, checkCapacity, commandOf, folderFor, parseDaemonConfig, previousSessions, remember, resumeRecord, stopStages } from '../../lib/remote-daemon/policy.mjs';
 
 const folder = folderFor('/home/test/project', '/home/test').id;
 const cmd = command => ({ t: 'cmd', reqId: 'request-1', cmd: command });
@@ -31,6 +31,9 @@ test('canonical folder ids are stable across reorder and do not disclose a mutab
 test('parseDaemonConfig: limits, normalized absolute paths and fail-closed field checks', () => {
 	const config = { version: 1, folders: ['/allowed'] };
 	assert.equal(parseDaemonConfig(config).capacity, 4);
+	assert.equal(parseDaemonConfig(config).idleCloseMinutes, 10);
+	for (const idleCloseMinutes of [null, false, -1, 1441, 0.5, '10']) assert.throws(() => parseDaemonConfig({ ...config, idleCloseMinutes }), /idleCloseMinutes/);
+	for (const idleCloseMinutes of [0, 1, 1440]) assert.equal(parseDaemonConfig({ ...config, idleCloseMinutes }).idleCloseMinutes, idleCloseMinutes);
 	for (const folders of [null, {}, [0], ['../elsewhere'], ['/good/../bad'], ['/one', '/one'], ['/trailing/'], ['/a\nb'], ['/a//b'], Array.from({ length: 33 }, (_, i) => '/p' + i), Array.from({ length: 20 }, (_, i) => '/' + i + 'a'.repeat(3900))]) assert.throws(() => parseDaemonConfig({ ...config, folders }));
 	for (const capacity of [null, 0, -1, 17, 1.1, '4']) assert.throws(() => parseDaemonConfig({ ...config, capacity }));
 	assert.throws(() => parseDaemonConfig({ ...config, version: 2 }));
@@ -78,34 +81,40 @@ test('record caps at 200, preserves active ownership, lists only 20 newest stopp
 	assert.equal(offered[1].sessionId, 'sid207');
 });
 
-test('idle: 12 hours idle even with viewers; receiving heartbeat/status alone is not use', () => {
-	let t = 0;
-	const a = new Activity(() => t);
-	const footer = text => a.observe({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'rc', statusText: text });
-	t = IDLE_MS - 1;
-	footer('rc ●');
-	assert.equal(a.expired(), false);
-	t++;
-	assert.equal(a.expired(), true);
-	footer('rc ● 1');
-	assert.equal(a.expired(), true);
-	a.observe({ type: 'message_start' });
-	assert.equal(a.expired(), false);
-	t += IDLE_MS;
-	footer('rc ○');
-	assert.equal(a.expired(), true);
+test('Activity uses pi events and panel activity, not RPC polling, viewer count or footer updates', () => {
+	let now = 0;
+	const a = new Activity(() => now, () => now), due = () => a.expired(1);
+	now = 60_000;
+	assert.equal(due(), false, 'no ready holds report from the child');
+	a.reportHolds({ busy: false, dialog: false, shells: 0, subagents: 0, idleCompact: null });
+	now += 59_999;
+	assert.equal(due(), false);
+	now++;
+	a.observe({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'rc', statusText: 'rc ● 1' });
+	a.observe({ type: 'response', command: 'get_state' });
+	assert.equal(due(), true);
+	for (const use of [() => a.used(), () => a.observe({ type: 'entry_appended' }), () => a.observe({ type: 'tool_execution_update' })]) {
+		use();
+		assert.equal(due(), false);
+		now += 60_000;
+		assert.equal(due(), true);
+	}
+	assert.equal(a.expired(0), false);
 	a.observe({ type: 'agent_start' });
-	t += IDLE_MS;
-	a.observe({ type: 'agent_end' });
-	assert.equal(a.expired(), false);
+	now += 60_000;
+	assert.equal(due(), false);
 	a.observe({ type: 'agent_settled' });
-	t += IDLE_MS;
-	assert.equal(a.expired(), true);
 	a.observe({ type: 'compaction_start' });
-	t += IDLE_MS;
-	assert.equal(a.expired(), false);
+	now += 60_000;
+	assert.equal(due(), false);
 	a.observe({ type: 'compaction_end' });
-	assert.equal(a.expired(), false);
+	a.observe({ type: 'queue_update', followUp: ['pending'] });
+	now += 60_000;
+	assert.equal(due(), false);
+	a.observe({ type: 'queue_update', followUp: [] });
+	assert.equal(due(), false);
+	now += 60_000;
+	assert.equal(due(), true);
 });
 
 test('stopStages: with a fake clock EOF immediately, TERM at 10s, KILL at 15s, never after exit', () => {

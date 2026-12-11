@@ -32,6 +32,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IDLE_COMPACTION_COMMITTED, idleCompactionAttempt } from "../lib/idle-compact/quiet.ts";
+import { IDLE_COMPACTION_STATE, type IdleCompactionState } from "../lib/idle-compact/state.ts";
 import { Activity } from "../lib/remote-control/activity.ts";
 import { parseRcArgs, type RcArgs, rcCompletions } from "../lib/remote-control/args.ts";
 import { clearHostedQueue } from "../lib/remote-control/clear-hosted-queue.ts";
@@ -48,11 +49,13 @@ import {
 	withoutCredentials,
 } from "../lib/remote-control/config.ts";
 import { staleDaemonWarning } from "../lib/remote-daemon/status.mjs";
+import { sessionFileExists } from "../lib/remote-daemon/storage.mjs";
 import { type ByeReason, HubConnection } from "../lib/remote-control/connection.ts";
 import { buildContextBreakdown } from "../lib/remote-control/context.ts";
 import { DialogTracker } from "../lib/remote-control/dialogs.ts";
 import { registerFileTool } from "../lib/remote-control/file-tool.ts";
 import { HostedDialogs } from "../lib/remote-control/hosted-dialog.ts";
+import { HOSTED_ACTIVITY, HostedHolds, SUBAGENT_HOLDS_UNAVAILABLE, type Holds } from "../lib/remote-control/hosted-holds.ts";
 import { requestPairing, requestUnpair } from "../lib/remote-control/hub-http.ts";
 import { HubPinMismatchError } from "../lib/remote-control/hub-tls.ts";
 import { HubTunnelError } from "../lib/remote-control/hub-tunnel.ts";
@@ -61,7 +64,7 @@ import { modelRefusal, selectableModels } from "../lib/remote-control/models.ts"
 import { LiveSession } from "../lib/remote-control/live-session.ts";
 import { PendingMessages } from "../lib/remote-control/pending-messages.ts";
 import { createSeenGate, isTerminalPresenceInput, supportsTerminalPresence } from "../lib/remote-control/presence.ts";
-import { COMPACTION_IN_PROGRESS, decideRemotePrompt, waitForQuietCompaction } from "../lib/remote-control/remote-prompt.ts";
+import { COMPACTION_IN_PROGRESS, decideRemotePrompt, HostedPromptClient, type PromptContent, waitForQuietCompaction } from "../lib/remote-control/remote-prompt.ts";
 import {
 	altCounts,
 	checkRewind,
@@ -87,7 +90,7 @@ import {
 	type TreeOp,
 	validOrigin,
 } from "../lib/remote-control/rewind.ts";
-import { Shells, shellsRunning } from "../lib/remote-control/shells.ts";
+import { Shells, shellHoldCount, shellSessionView, shellsRunning } from "../lib/remote-control/shells.ts";
 import { piCommandName, remoteCommandList } from "../lib/remote-control/slash.ts";
 import {
 	IMAGES_NOT_RESENT,
@@ -124,6 +127,7 @@ import {
 	statusFileOf,
 	subagentRunsRoot,
 } from "../lib/remote-control/subagent-files.ts";
+import { watchSubagentHolds } from "../lib/remote-control/subagent-holds.ts";
 import { agentsStatusLine, isActiveState } from "../lib/remote-control/subagent-runs.ts";
 import { NOT_AVAILABLE, Subagents } from "../lib/remote-control/subagents.ts";
 import { daemonRequest, moveError } from "../lib/remote-control/takeover-local.mjs";
@@ -259,11 +263,28 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	let disposed = false;
 	let live: LiveSession | undefined;
 	let terminalExitReceipt: string | undefined;
-	let releaseGate: number | undefined;
+	let releaseGate: { reqId: number; idle: boolean; committed?: boolean } | undefined;
 	let taking = false;
 	let unsubscribeHandoffInput: (() => void) | undefined;
 	const hosted = process.env.PI_RC_HOSTED === "1";
 	const subagentChild = process.env.PI_SUBAGENT_CHILD === "1";
+	const hostedHolds = hosted && process.connected ? new HostedHolds() : undefined;
+	let hostedPrompt: HostedPromptClient | undefined;
+	let holdPoll: ReturnType<typeof setInterval> | undefined;
+	let idleCompact: IdleCompactionState = null;
+	let hostedCommands = 0;
+	let offShellView: (() => void) | undefined;
+	const sendHosted = (message: object): boolean => {
+		if (!process.connected || !process.send) return false;
+		try { process.send(message, () => {}); return true; } catch { return false; }
+	};
+	const subagentHolds = hostedHolds && watchSubagentHolds({
+		events: pi.events,
+		session: () => ctx && { id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() ?? null },
+		installed: () => pi.getAllTools().some(t => t.name === "subagent"),
+		changed: () => reportHolds(),
+		unavailable: () => sendHosted({ t: SUBAGENT_HOLDS_UNAVAILABLE }),
+	});
 	const supportsTerminalControls = (c: ExtensionContext) => c.mode === "tui" && !hosted;
 	const supportsMove = (c: ExtensionContext) => platform === "linux" && supportsTerminalControls(c) && !subagentChild;
 
@@ -284,6 +305,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	const prompts = new WaitingTracker();
 	const dialogs = new DialogTracker(() => {
 		if (ready()) sendState({ dialog: dialogs.state });
+		else reportHolds();
 	});
 	let unwrapTerminalDialogs: (() => void) | undefined;
 	let unwrapNotices: (() => void) | undefined;
@@ -356,12 +378,13 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		childReader: (file) => insideFolder(file, sessionFolder()) ? (from, max, signal) => readBounded(file, max, from, signal) : undefined,
 		send: (subs) => send({ t: "subs", subs }),
 		viewers: () => viewers,
-		sendUserMessage: (text) => {
+		sendUserMessage: async (text) => {
 			const c = ctx;
 			if (!c || disposed) throw new Error("session is closing");
 			checkHandoffAdmission();
 			pi.events.emit("remote-control:owner-prompt", { sessionId: c.sessionManager.getSessionId() });
-			pi.sendUserMessage(text, c.isIdle() ? undefined : { deliverAs: "steer" });
+			// The generated supervisor-answer prompt never starts with a slash.
+			await sendPanelPrompt(text, c.isIdle() ? undefined : { deliverAs: "steer" });
 		},
 	}) : undefined;
 	const shells = new Shells({
@@ -440,20 +463,65 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (move.active || (end.active && !passive) || releaseGate !== undefined || taking || (preparingReplay() && !passive)) throw new Error("busy");
 	}
 
-	// The daemon's inherited IPC pipe is not exposed to the hub. Check identity and idle, then close
-	// admission before replying; the daemon only sends stdin EOF once it has this receipt.
+	function readLocalHolds(c: ExtensionContext): Omit<Holds, "subagents"> {
+		return {
+			busy: activity.running || !handoffIdle(c) || c.hasPendingMessages() || hostedCommands > 0 || !!treeOp,
+			dialog: terminalBusy(c) || dialogs.state !== null,
+			shells: shellHoldCount(c.sessionManager),
+			idleCompact,
+		};
+	}
+
+	function reportHolds(warnMissing = false) {
+		if (holdPoll && ctx && !disposed && process.connected) {
+			hostedHolds?.report({ ...readLocalHolds(ctx), subagents: subagentHolds?.count(warnMissing) ?? 0 }, sendHosted);
+		}
+	}
+
+	function bindShellHold() {
+		offShellView?.();
+		offShellView = ctx && shellSessionView(ctx.sessionManager)?.subscribe(() => reportHolds());
+		reportHolds();
+	}
+
+	if (hostedHolds) {
+		pi.events.on("shells:ready", event => {
+			if (event && (event as { sessionId?: unknown }).sessionId === ctx?.sessionManager.getSessionId()) bindShellHold();
+		});
+		pi.events.on(IDLE_COMPACTION_STATE, event => {
+			const r = event as { sessionId?: unknown; state?: IdleCompactionState } | undefined;
+			if (r && r.sessionId === ctx?.sessionManager.getSessionId() && (r.state === "armed" || r.state === "running" || r.state === null)) {
+				idleCompact = r.state;
+				reportHolds();
+			}
+		});
+	}
+
+	function idleGateBusy(c: ExtensionContext): boolean {
+		const h = readLocalHolds(c);
+		// The provider's snapshot is the last check: a scheduled launch can become visible during the handshake.
+		return h.busy || h.dialog || h.shells > 0 || h.idleCompact !== null || taking || move.active || end.active ||
+			(subagentHolds?.count(true) ?? 0) > 0;
+	}
+
+	// Check identity and idle, then close admission in the same turn. An idle close also needs a
+	// commit: activity or a policy change may have reached the daemon before our gate receipt.
 	function onReleaseRequest(r: Any) {
 		if (r?.t !== RELEASE_GATE || !Number.isSafeInteger(r.reqId)) return;
 		if (r.cancel === true) {
-			if (releaseGate === r.reqId) releaseGate = undefined;
+			if (releaseGate && releaseGate.reqId === r.reqId) releaseGate = undefined;
 			return;
 		}
 		const c = ctx;
 		let error: string | undefined;
 		if (!c || disposed || r.sessionId !== c.sessionManager.getSessionId() || r.file !== c.sessionManager.getSessionFile()) error = "not_available";
-		else if (releaseGate !== undefined || handoffBusy(c) || !handoffIdle(c)) error = "busy";
-		else releaseGate = r.reqId;
-		if (process.connected) process.send?.({ t: RELEASE_GATE, reqId: r.reqId, ok: !error, error }, () => {});
+		else if (r.commit === true) {
+			if (!releaseGate?.idle || releaseGate.reqId !== r.reqId || releaseGate.committed) error = "not_available";
+			else if (idleGateBusy(c)) error = "busy";
+			else releaseGate.committed = true;
+		} else if (releaseGate !== undefined || hostedPrompt?.admitting || (r.idle === true ? idleGateBusy(c) : handoffBusy(c) || !handoffIdle(c))) error = "busy";
+		else releaseGate = { reqId: r.reqId, idle: r.idle === true };
+		sendHosted({ t: RELEASE_GATE, reqId: r.reqId, ok: !error, error, ...(r.commit === true ? { commit: true } : {}) });
 	}
 
 	const configFile = () => join(getAgentDir(), CONFIG_FILE);
@@ -522,6 +590,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	};
 	const sendState = (fields: object | undefined) => {
 		if (fields) send({ t: "state", ...fields });
+		reportHolds();
 	};
 
 	function waitingNotSent(c: ExtensionContext, texts: string[], reason?: string) {
@@ -793,6 +862,12 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		return {};
 	};
 
+	function sendPanelPrompt(content: PromptContent, options?: Parameters<ExtensionAPI["sendUserMessage"]>[1]): void | Promise<void> {
+		// Wait for admission, not Pi's eventual preflight disposition. Older daemons don't advertise this route.
+		if (hostedPrompt?.supported) return hostedPrompt.submit(content, options?.deliverAs);
+		pi.sendUserMessage(content, options);
+	}
+
 	async function remotePrompt(c: ExtensionContext, cmd: Any): Promise<object> {
 		const ownerPrompt = () => pi.events.emit("remote-control:owner-prompt", { sessionId: c.sessionManager.getSessionId() });
 		const decide = (current: ExtensionContext, quiet: boolean) => decideRemotePrompt({
@@ -822,7 +897,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				throw new Error(d.error);
 			case "send":
 				if (!attempt) ownerPrompt();
-				pi.sendUserMessage(d.content, d.options);
+				await sendPanelPrompt(d.content, d.options);
 				return {};
 		}
 	}
@@ -1048,6 +1123,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function runCmd(cmd: Any, via: CmdOrigin): Promise<object | typeof REPLIED> {
 		const c = ctx;
 		if (!c || disposed) throw new Error("session is closing");
+		if (releaseGate?.idle) throw new Error("busy");
 		// Passive transfers and dialog answers can finish while this session is waiting to Move or End.
 		if (cmd?.t === "file_stat") return transcript.statFile(cmd);
 		if (cmd?.t === "file_read") return transcript.readFileChunk(cmd, fileStore ? getAgentDir : undefined);
@@ -1128,11 +1204,22 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const gen = c.gen;
 		const via: CmdOrigin = { conn: c, reqId: msg.reqId, after: [] };
 		let reply: object | undefined;
+		if (holdPoll) sendHosted({ t: HOSTED_ACTIVITY });
+		const track = !!holdPoll && !releaseGate?.idle;
+		if (track) {
+			hostedCommands++;
+			reportHolds();
+		}
 		try {
 			const data = await runCmd(msg.cmd, via);
 			if (data !== REPLIED) reply = { t: "reply", reqId: msg.reqId, ok: true, data: data ?? {} };
 		} catch (err) {
 			reply = { t: "reply", reqId: msg.reqId, ok: false, error: errText(err) };
+		} finally {
+			if (track) {
+				hostedCommands--;
+				reportHolds();
+			}
 		}
 		const sent = !!reply && c.gen === gen && c.send(reply);
 		for (const fn of via.after) fn(sent);
@@ -1153,10 +1240,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			unwrapTerminalDialogs = wrapTerminalDialogs(VERSION, () => c.ui, dialogs, () => prompts.ownPanelOpen,
 				() => console.warn("Pi Remote: could not wrap pi's terminal dialogs; answer them in the terminal."));
 		} else if (hosted && c.mode === "rpc" && process.connected) {
-			hostedDialogs = new HostedDialogs(dialogs, message => {
-				if (!process.connected || !process.send) return false;
-				try { process.send(message, () => {}); return true; } catch { return false; }
-			}, () => prompts.ownPanelOpen, title => transcript.note("A dialog was cancelled", cleanHubText(title, 200)));
+			hostedDialogs = new HostedDialogs(dialogs, sendHosted, () => prompts.ownPanelOpen,
+				title => transcript.note("A dialog was cancelled", cleanHubText(title, 200)));
 			process.on("message", onHostedDialog);
 			process.once("disconnect", closeHostedDialogs);
 		}
@@ -1225,6 +1310,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			if (parked) clearTimeout(parked.timer);
 		}
 		activity.running = !c.isIdle();
+		if (hostedHolds && c.mode === "rpc" && process.connected) {
+			// Native queue changes have no extension hook; the subagents provider is also a getter only.
+			holdPoll = setInterval(() => reportHolds(true), 1000);
+			holdPoll.unref();
+			bindShellHold();
+			hostedPrompt = new HostedPromptClient(process);
+			await hostedPrompt.connect();
+		}
 		transcript.markSeen(c.sessionManager.getBranch());
 		const cfg = readConfig();
 		if (isPaired(cfg)) enableFileTool(c);
@@ -1311,6 +1404,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		const cn = conn;
 		conn = undefined;
+		const bye = releaseGate?.committed ? (sessionFileExists(c.sessionManager.getSessionFile()) ? "idle" : "off") : "shutdown";
+		clearInterval(holdPoll);
+		holdPoll = undefined;
+		hostedPrompt?.close();
+		hostedPrompt = undefined;
+		offShellView?.();
+		offShellView = undefined;
+		subagentHolds?.stop();
 		stopPairingPoll();
 		cancelQueuedTree();
 		// Only the panel's own (claimed) fork is answered, by the new instance once the new session exists.
@@ -1343,7 +1444,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		} catch {}
 		disposed = true;
 		ctx = undefined;
-		await Promise.all([closeLive, cn && !forked ? cn.stop("shutdown") : undefined]);
+		await Promise.all([closeLive, cn && !forked ? cn.stop(bye) : undefined]);
 	});
 
 	pi.on("session_before_compact", (e, c) => {
@@ -1352,7 +1453,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const attempt = quietAttempt(c);
 		if (attempt && e.reason === "manual" && attempt.requestId === e.customInstructions) {
 			activity.quietCompactionStart(attempt.requestId);
-			void attempt.finished.then(() => activity.quietCompactionEnd(attempt.requestId));
+			reportHolds();
+			void attempt.finished.then(() => {
+				activity.quietCompactionEnd(attempt.requestId);
+				reportHolds();
+			});
 			return;
 		}
 		sendState(activity.compactionStart());
@@ -1368,6 +1473,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (disposed) return;
 		ctx = c;
 		activity.compactionEnd();
+		if (holdPoll) setImmediate(reportHolds);
 		// The snapshot's full state carries the restored status.
 		sendSnapshot();
 	});
@@ -1406,6 +1512,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		scanAppended();
 		// §8.5: the settled state always carries `queued`.
 		if (ready()) sendState({ ...fields, queued: pending.queued, ...queue, context: contextInfo(c) });
+		else reportHolds();
 
 		if (stopReplay) {
 			if (!e.aborted && !stopReplay.answered) waitingNotSent(c, stopReplay.texts);
@@ -1425,7 +1532,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				if (disposed) return;
 				sendState(pending.reconcile(c.hasPendingMessages()));
 				replayQueue(c, cleared);
-			} finally { clearingHostedQueue = false; }
+			} finally {
+				clearingHostedQueue = false;
+				reportHolds();
+			}
 		}
 	});
 	pi.on("turn_end", (e, c) => {
@@ -1452,11 +1562,13 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		ctx = c;
 		const next = prompts.start(e.kind, e.title);
 		if (next) sendState(activity.promptStart(next));
+		else reportHolds();
 	});
 	pi.on("ui_prompt_end", (_e, c) => {
 		if (disposed) return;
 		ctx = c;
 		if (prompts.end()) sendState(activity.promptEnd());
+		else reportHolds();
 	});
 	pi.on("model_select", (_e, c) => {
 		if (disposed) return;
@@ -1485,6 +1597,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		ctx = c;
 		if (e.source === "interactive") move.cancel();
 		lastInputAt = Date.now();
+		if (holdPoll) sendHosted({ t: HOSTED_ACTIVITY });
 		const command = e.streamingBehavior && e.text.startsWith("/") ? piCommandName(e.text) : undefined;
 		const source = command && pi.getCommands().find(info => info.name === command)?.source;
 		sendState(pending.input(e.text, e.streamingBehavior, e.images, source === "skill" || source === "prompt" ? source : undefined));

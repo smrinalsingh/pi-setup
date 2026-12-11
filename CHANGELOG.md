@@ -3,6 +3,15 @@
 Pi shows entries newer than the last-seen version after `pi update --extensions`.
 Bump `version` in package.json with every change you want announced.
 
+## [0.20.0] - 2026-12-11
+
+Pi Remote (needs add-on 0.16.0; run `pi-rc restart` after updating):
+- **Hosted sessions close when idle.** A session the daemon runs closes after 10 idle minutes
+  (`idleCloseMinutes` in `remote-daemon.json`, 0 = off). It stays open while pi is working, a dialog is open,
+  a shell job or subagent run is still going, or idle compaction is pending. Closed sessions stay saved and
+  resume from Recent, their folder or search. Terminal sessions are never closed.
+- New installs get `capacity: 16`.
+
 ## [0.17.0] - 2026-12-09
 
 Pi Remote (needs add-on 0.13.0):

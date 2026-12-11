@@ -15,7 +15,7 @@ test("registry: stable owner across reload, bounded handoff, no cross-manager/id
 		view = reg.get(a);
 	const other = reg.acquire(b);
 	assert.notEqual(other, bind);
-	assert.deepEqual(Object.keys(view!).sort(), ["assignId", "background", "calls", "foreground", "list", "read", "stop", "subscribe"]);
+	assert.deepEqual(Object.keys(view!).sort(), ["assignId", "background", "calls", "foreground", "holdCount", "list", "read", "stop", "subscribe"]);
 	await reg.release(a, bind, true);
 	bind.session.wakes.ended(startInfo("s1", { command: "x" }, 0), "tail");
 	c.tick(30);

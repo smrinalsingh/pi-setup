@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, opendirSync, readFileSync, renameSync, symlinkSy
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { listenLocal, livePath, markerDirectory, markerPath, privateDirectory } from '../../lib/remote-control/takeover-local.mjs';
+import { listenLocal, livePath, markerDirectory, markerPath, privateDirectory, probeSocket } from '../../lib/remote-control/takeover-local.mjs';
 import { RELEASE_GATE } from '../../lib/remote-control/takeover.ts';
 import { parseArgs } from '../../lib/remote-daemon/commands.mjs';
 import { SessionHost } from '../../lib/remote-daemon/host.mjs';
@@ -100,6 +100,22 @@ test('SessionHost refuses takeover commands when off and keeps legacy commands a
 	}
 	await assert.rejects(f.local({ t: 'hosted' }), /no_daemon/);
 	assert.deepEqual(await f.command({ t: 'sessions', folder: folderFor(f.folder).id }), { sessions: [] });
+});
+
+test('SessionHost idle sweep never stops a live terminal session, even with takeover enabled', async t => {
+	const f = hostFixture(t), sessionId = 'terminal-idle', file = f.saved(sessionId);
+	const path = livePath(sessionId, f.env);
+	privateDirectory(join(f.root, 'pi-rc'));
+	privateDirectory(join(f.root, 'pi-rc/live'));
+	const close = await listenLocal(path, undefined, { greeting: { v: 1, sessionId, file, pid: process.pid, mode: 'tui' } });
+	try {
+		f.advance(60 * 60_000);
+		f.host.sweep();
+		await assert.rejects(f.command({ t: 'stop', sessionId }), /not hosted/);
+		assert.equal((await probeSocket(path)).value.mode, 'tui');
+		assert.deepEqual(f.host.state().hosted, []);
+		assert.ok(!f.log.includes('session closed when idle'));
+	} finally { await f.host.stop(); await close(); }
 });
 
 test('SessionHost resume-by-id rejects ineligible, live and over-capacity files and hosts in the exact folder slot', async t => {

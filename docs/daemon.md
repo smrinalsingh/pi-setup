@@ -48,14 +48,17 @@ a crash takes down one session and not the daemon or its siblings.
 | `pi-rc install <folder>…` | Needs the machine to be paired already (`/rc pair` with pinned HTTPS or plain HTTP). Writes the config, installs and starts the user service, turns lingering on for this user (and prints the one `sudo` command if the system refuses). Prints what it did and what the panel can now do. |
 | `pi-rc folders add\|remove\|list` | Edits or lists the configured roots; the running daemon picks up changes. |
 | `pi-rc takeover on\|off` | Allow or disallow discovery and reopening of saved sessions inside the roots and moving sessions to and from the daemon (§12). Off by default. |
-| `pi-rc status` | Service state, live hub connection state, configured hub transport (TLS with an abbreviated pin, or plain HTTP), roots, hosted sessions, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
+| `pi-rc status` | Service state, live hub connection state, configured hub transport (TLS with an abbreviated pin, or plain HTTP), roots, hosted sessions, close-when-idle setting, the running versus installed version, takeover setting, and count of this user's pi processes older than the installed extension. |
 | `pi-rc restart` / `pi-rc uninstall` | Restart after an update; or stop, disable and remove the service and config (hosted sessions end; their files stay). |
 | `pi-rc serve` | The foreground daemon. What the service runs; also the way to try it without installing. |
 
-- Config: `<agentDir>/remote-daemon.json`, mode `0600`: `{"version":1,"folders":["/abs/path",…],"capacity":4}`.
-  `"takeover":true` opts in to §12. The `folders` key configures the roots. Roots and takeover are set
-  only on this machine. Nothing the hub sends can change either. Changing takeover reconnects to the
-  hub with updated capabilities, without restarting hosted sessions.
+- Config: `<agentDir>/remote-daemon.json`, mode `0600`: `{"version":1,"folders":["/abs/path",…],"capacity":16,"idleCloseMinutes":10}`.
+  New installs write capacity 16; reinstalling preserves the configured capacity (older files with no
+  capacity key keep the legacy default of 4). `idleCloseMinutes` is an integer from 0 to 1440, defaults
+  to 10 and is re-read while the daemon runs, like `capacity`; 0 turns idle closing off.
+  `"takeover":true` opts in to §12. The `folders` key configures the roots. These settings are changed
+  only on this machine. Changing takeover reconnects to the hub with updated capabilities, without
+  restarting hosted sessions.
 - Credentials: the device's existing pairing (`remote-control.json`). Unpairing the device, from either
   side, also cuts the daemon off (`4403`).
 - The service is a systemd user unit (`pi-rc.service`): foreground `pi-rc serve`, `Restart=on-failure`,
@@ -148,8 +151,31 @@ free text to the daemon is a takeover search query. Prompts still go to the sess
   - The terminal exposes only joined text, so if any waiting message was expanded, image alignment relies on the tracker's per-mode order and counts without independent verification.
 - End session: close the child's input (pi shuts down cleanly), `SIGTERM` after 10 s, `SIGKILL` after
   5 more. Only for a session this daemon is hosting.
-- A hosted session with no activity for 12 h (no turn, no prompt, no compaction) is stopped, whether
-  or not a browser has it open. It stays resumable.
+- **Close when idle:** A session started, resumed or moved into the daemon closes after `idleCloseMinutes`
+  continuously idle, regardless of whether a browser has it open. Terminal sessions are never closed by
+  this rule. Idle means pi is not streaming or compacting, nothing is queued or pending, no dialog is
+  open, no shell job is running or lost with an unconfirmed process-group exit, no foreground or async
+  subagent is running or waiting to report back, idle compaction is neither armed nor running, and no
+  take, move, release or End is in progress. An armed idle compaction holds the session until it is
+  abandoned, passes its dispatch deadline, or runs and finishes. Pi activity, panel prompts or
+  commands, and a hold clearing all restart the monotonic idle clock. An accepted prompt holds until
+  pi reports a disposition or starts the run. If pi stays idle with no pending messages for 120 seconds
+  without a disposition, the prompt hold clears and the idle clock restarts.
+- The hosted child reports holds on its private IPC pipe, independent of the hub. Before closing, the
+  daemon uses the release gate (§12) to ask the child to recheck idle and close admission in the same
+  turn. A busy answer starts a new grace period; before sending EOF the daemon rechecks the current
+  policy and clock. An idle close uses the same shutdown and slot cleanup as End, sends agent `bye`
+  with reason `idle`, and logs `pi-rc: session closed when idle` with no session contents. The session
+  file is left intact and remains resumable as after End. If Pi never saved a file, the agent sends
+  `bye` with reason `off` instead so the hub doesn't offer Resume.
+- If pi-subagents is installed but its liveness provider is unavailable, the daemon logs a warning
+  once and keeps affected sessions open. **Known limit:** pi-subagents 0.90 does not expose a
+  session-scoped hold before its own timers launch a scheduled run. The provider is the last check
+  in the child gate, but a launch not yet visible to the provider or the async-start event can be in
+  progress between that check and EOF.
+  Known limits:
+  - A shell view retained across `/reload` from before 0.20 needs a hosted-session restart; activating this release restarts `pi-rc`.
+  - An empty session closed while disconnected from the hub can show a Resume action that fails.
 - If the daemon stops or crashes, its sessions end with it (the service's control group); they are
   resumable after it is back. If the hub or the network goes away, sessions keep running and the
   daemon and each session reconnect by themselves.
@@ -267,7 +293,7 @@ legacy record-based commands still limit resume to sessions the daemon started:
   group was considered and left out.
 - **The installer, after its review.**
   - *Its files.* `remote-daemon.json`, `remote-daemon-sessions.json` and the daemon's pid and status
-    files in the agent directory are `pi-rc`'s own names. `install` keeps the capacity of a config
+    files in the agent directory are `pi-rc`'s own names. `install` keeps the capacity and idle policy of a config
     that is already there and says in its notice that the folder list will be replaced; it refuses if
     any of those names, or the unit, is a link or not a regular file. `uninstall` with no generated
     unit present removes nothing and says so; `uninstall --purge` removes those names whether or not a

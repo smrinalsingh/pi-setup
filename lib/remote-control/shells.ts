@@ -32,13 +32,23 @@ type Options = {
 	timers: Timers;
 };
 
-function sessionView(manager: Manager) {
+export function shellSessionView(manager: Manager) {
 	return (globalThis as typeof globalThis & { [SHELLS_KEY]?: Pick<ShellRegistry, "get"> })[SHELLS_KEY]?.get(manager);
+}
+
+export function shellHoldCount(manager: Manager): number {
+	const view: (ShellView & { runningCount?: () => number }) | undefined = shellSessionView(manager);
+	if (!view) return 0;
+	if (view.holdCount) return view.holdCount();
+	// A view from before the update can survive a /reload; only the new view can verify lost groups' exit.
+	const jobs = view.list();
+	return (view.runningCount?.() ?? (view.foreground().length + jobs.filter(j => j.state === "running").length)) +
+		jobs.filter(j => j.state === "lost").length;
 }
 
 /** The move/take guard consults the local registry, not the reported, viewer-dependent list. */
 export function shellsRunning(manager: Manager): boolean {
-	const view = sessionView(manager);
+	const view = shellSessionView(manager);
 	return !!view && (view.foreground().length > 0 || view.list().some(j => j.state === "running" || j.state === "lost"));
 }
 
@@ -119,7 +129,7 @@ export class Shells {
 	private bindView(): void {
 		if (!this.manager || this.manager.getSessionId() !== this.sessionId) return;
 		this.offView?.();
-		this.view = sessionView(this.manager);
+		this.view = shellSessionView(this.manager);
 		this.offView = this.view?.subscribe(() => this.refresh());
 		this.refresh();
 	}
@@ -214,7 +224,7 @@ export class Shells {
 		if (!this.manager || (cmd.t === "shell_background" && !this.fg)) throw new Error("Shells are not available in this session");
 		if (manager !== this.manager || manager.getSessionId() !== this.sessionId) throw new Error("Shell session is no longer live");
 		if (typeof cmd.job !== "string" || !JOB_ID.test(cmd.job)) throw new Error("Invalid shell job id");
-		const view = sessionView(manager);
+		const view = shellSessionView(manager);
 		// Only ids already given out (and so reported) can match an attached call.
 		const attached = this.fg && view?.foreground().some((f) => f.id === cmd.job);
 		if (cmd.t === "shell_background") {

@@ -73,6 +73,7 @@ test("group-host: helper killed outright leaves resistant command alone; lost is
 	await until(() => read().state !== "running");
 	assert.equal(read().state, "lost");
 	assert.equal(session.view.list()[0].pid, shell.pid);
+	assert.equal(session.view.holdCount(), 1, "the surviving group holds the session");
 	await until(() => sent.length === 1);
 	assert.match(sent[0], /may still be running/);
 	assert.ok(sent[0].includes(String(shell.pid)));
@@ -80,10 +81,26 @@ test("group-host: helper killed outright leaves resistant command alone; lost is
 	await session.close();
 	assert.ok(existsSync(`/proc/${shell.pid}`), "pi did not signal the command on exit, stop or close");
 	assert.equal(sent.length, 1);
-	assert.deepEqual(probe.mock.calls.map((c) => c.arguments), [[-host.group, 0]], "only a nondelivering probe");
+	assert.deepEqual(probe.mock.calls.map((c) => c.arguments), [[-host.group, 0], [-host.group, 0]], "only nondelivering probes");
 	shell.signal("SIGKILL"); // only the test, through the command's pinned handle
 	await expectEmptyGroup(host.group);
 });
+test("ShellView.holdCount retains a lost group across pruning until its exit is verified", async (t) => {
+	const { session, j, host, shell, read } = await fixture(t);
+	host.signal("SIGKILL");
+	await until(() => read().state === "lost");
+	for (let i = 0; i < 20; i++) {
+		const attached = session.attach({ command: "finished command", wake: "none" }, { release() {}, abort() {} })!;
+		assert.deepEqual(attached.background("user"), { state: "running" });
+		attached.end({ exitCode: 0 });
+	}
+	assert.ok(!session.view.list().some(job => job.id === j.id), "the lost entry is pruned from finished history");
+	assert.equal(session.view.holdCount(), 1, "pruning cannot spend the session's hold");
+	shell.signal("SIGKILL");
+	await expectEmptyGroup(host.group);
+	assert.equal(session.view.holdCount(), 0, "ESRCH is a verified group exit");
+});
+
 test("group-host: unexpected helper death with an empty group is killed, not lost", async (t) => {
 	// The TERM-resistant child holds the helper in its normal five-second cleanup after shell exit.
 	const { host, shell, child, read, sent } = await fixture(t, "trap '' TERM; sleep 45 & echo $$ $PPID $!; wait");

@@ -77,7 +77,7 @@ export type SubagentsDeps = {
 	send: (subs: SubagentsValue | null) => void;
 	viewers: () => number;
 	/** Sends a user message to this session (queued as steering while busy). */
-	sendUserMessage: (text: string) => void;
+	sendUserMessage: (text: string) => void | Promise<void>;
 };
 
 type OwnedRun = { run: SubRun; files: Map<number, string>; namesSession: boolean };
@@ -615,12 +615,12 @@ export class Subagents {
 		if (!shown) throw new Error("Unknown request");
 		if (shown.state !== "pending") throw new Error(`This request is ${shown.state}`);
 		const text = this.text(cmd.text, ANSWER_TEXT_MAX);
-		return this.withTarget(shown.run, cmd, ({ run }, records) => {
+		return this.withTarget(shown.run, cmd, async ({ run }, records) => {
 			const current = this.value?.requests.find((q) => q.id === shown.id && q.run === shown.run);
 			const req = records.requestList((id) => id === run.id ? run.state : undefined).find((q) => q.id === shown.id);
 			if (!current || !req) throw new Error("Unknown request");
 			for (const q of [current, req]) if (q.state !== "pending") throw new Error(`This request is ${q.state}`);
-			this.d.sendUserMessage(answerPrompt(req, text));
+			await this.d.sendUserMessage(answerPrompt(req, text));
 			return {};
 		});
 	}

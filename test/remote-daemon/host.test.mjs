@@ -5,13 +5,15 @@ import { test } from 'node:test';
 import { CHECK_EVERY_MS, RECHECK_AFTER_CHANGE_MS, SessionHost } from '../../lib/remote-daemon/host.mjs';
 import { folderFor } from '../../lib/remote-daemon/policy.mjs';
 import { SESSION_QUERY_MS } from '../../lib/remote-daemon/child.mjs';
-import { loadSessions, saveSessions, SESSION_RECORD } from '../../lib/remote-daemon/storage.mjs';
+import { DAEMON_CONFIG, loadSessions, saveDaemonConfig, saveSessions, SESSION_RECORD } from '../../lib/remote-daemon/storage.mjs';
+import { HOSTED_ACTIVITY, HOSTED_HOLDS } from '../../lib/remote-control/hosted-holds.ts';
+import { RELEASE_GATE } from '../../lib/remote-control/takeover.ts';
 import { forkingPi, runtimeSandbox } from './runtime-sandbox.mjs';
 import { until } from './fake-hub.mjs';
 
-function hostIn(s, now = Date.now) {
+function hostIn(s, now = Date.now, idleNow) {
 	const log = [], states = [];
-	const host = new SessionHost(s.dir, { env: s.env, now, log: msg => log.push(msg), changed: () => states.push(host.state()) });
+	const host = new SessionHost(s.dir, { env: s.env, now, idleNow, log: msg => log.push(msg), changed: () => states.push(host.state()) });
 	const command = async (cmd, deadline = now() + 30000) => {
 		let result;
 		await host.command({ t: 'cmd', reqId: 'test', cmd }, { deadline, checkPairing: () => {}, reply: data => { result = data; } });
@@ -285,4 +287,156 @@ test('the daemon asks by itself: 2 s after a change, every 60 s, and on checkAll
 		assert.deepEqual(loadSessions(s.dir).map(r => r.sessionId).sort(), ['first', 'fourth', 'second', 'third'], 'every intermediate session is resumable');
 		assert.equal(log.filter(l => l === 'hosted session changed id').length, 3);
 	} finally { await host.stop(); }
+});
+
+const idlePi = `
+	const file = process.argv[5] || join(process.cwd(), 'idle.jsonl');
+	const id = 'idle';
+	if (!process.argv[5]) writeFileSync(file, JSON.stringify({ type: 'session', id, cwd: process.cwd() }) + '\\n');
+	state(id, file);
+	process.stdin.on('end', () => process.disconnect());
+	let race, pending;
+	const gate = ${JSON.stringify(RELEASE_GATE)};
+	process.on('message', m => {
+		if (m.t === 'test-frame') { process.send(m.frame); process.send({ t: 'test-receipt' }); return; }
+		if (m.t === 'test-race') { race = m.how; process.send({ t: 'test-receipt' }); return; }
+		if (m.t !== gate) return;
+		if (m.cancel) { if (pending === m.reqId) pending = undefined; return; }
+		const reply = { t: gate, reqId: m.reqId, ...(m.commit ? { commit: true } : {}) };
+		if (m.sessionId !== id || m.file !== file || !m.idle || (m.commit ? pending !== m.reqId : pending !== undefined)) {
+			process.send({ ...reply, ok: false, error: 'not_available' }); return;
+		}
+		if (race === 'busy' && !m.commit) { race = undefined; process.send({ ...reply, ok: false, error: 'busy' }); return; }
+		if (race === (m.commit ? 'commit activity' : 'activity')) {
+			race = undefined;
+			process.send({ t: ${JSON.stringify(HOSTED_ACTIVITY)} });
+		}
+		if (m.commit && (race === 'commit policy off' || race === 'commit policy invalid')) {
+			writeFileSync(join(process.env.PI_CODING_AGENT_DIR, ${JSON.stringify(DAEMON_CONFIG)}), race.endsWith('invalid') ? '{' : JSON.stringify({
+				version: 1, folders: [process.cwd()], capacity: 1, idleCloseMinutes: 0
+			}));
+			race = undefined;
+		}
+		pending = m.reqId;
+		process.send({ ...reply, ok: true });
+	});
+	let input = '';
+	process.stdin.on('data', b => {
+		input += b;
+		for (let i; (i = input.indexOf('\\n')) >= 0; input = input.slice(i + 1)) {
+			const msg = JSON.parse(input.slice(0, i));
+			if (msg.type !== 'get_state' || msg.id === 'host-state') continue;
+			console.log(JSON.stringify({ type: 'response', id: msg.id, command: 'get_state', success: true, data: { sessionId: id, sessionFile: file } }));
+		}
+	});
+`;
+const IDLE_MINUTE = 60_000;
+const noHolds = { t: HOSTED_HOLDS, busy: false, dialog: false, shells: 0, subagents: 0, idleCompact: null };
+
+async function idleHost(t, minutes = 1) {
+	const s = runtimeSandbox(t, idlePi);
+	const config = idleCloseMinutes => saveDaemonConfig(s.dir, { version: 1, capacity: 1, folders: [s.folder], idleCloseMinutes });
+	config(minutes);
+	let wall = 100, elapsed = 0;
+	const f = hostIn(s, () => wall, () => elapsed);
+	t.after(() => f.host.stop());
+	const { sessionId } = await f.command({ t: 'start', folder: f.folder });
+	const [child] = f.host.children;
+	const send = msg => new Promise(resolve => {
+		const receipt = frame => {
+			if (frame.t !== 'test-receipt') return;
+			child.proc.off('message', receipt);
+			resolve();
+		};
+		child.proc.on('message', receipt);
+		child.proc.send(msg);
+	});
+	const report = (fields = {}) => send({ t: 'test-frame', frame: { ...noHolds, ...fields } });
+	const sweep = async ms => {
+		elapsed += ms;
+		f.host.sweep();
+		await (child.idleClosing ?? child.following);
+	};
+	await report();
+	return { ...f, child, sessionId, config, report, send, sweep, jumpWall: ms => { wall += ms; } };
+}
+
+for (const [name, fields] of [
+	['busy', { busy: true }], ['dialog', { dialog: true }], ['shell', { shells: 1 }], ['subagent', { subagents: 1 }],
+	['armed idle compaction', { idleCompact: 'armed' }], ['running idle compaction', { idleCompact: 'running' }],
+]) test(`SessionHost: ${name} holds beyond the grace period; clearing it starts a full new clock`, async t => {
+	const f = await idleHost(t);
+	await f.report(fields);
+	await f.sweep(IDLE_MINUTE * 4);
+	assert.equal(f.child.releaseQueries, 0);
+	if (fields.idleCompact === 'armed') {
+		await f.report({ idleCompact: 'running' });
+		await f.sweep(IDLE_MINUTE * 4);
+		assert.equal(f.child.releaseQueries, 0);
+	}
+	await f.report();
+	await f.sweep(IDLE_MINUTE - 1);
+	assert.equal(f.child.releaseQueries, 0);
+	await f.sweep(1);
+	assert.deepEqual(f.log, ['session started', 'session closed when idle']);
+	assert.deepEqual(f.states.at(-1).hosted, []);
+});
+
+for (const how of ['busy', 'activity', 'commit activity']) test(`SessionHost: gate ${how} race cancels EOF and starts a new grace period`, async t => {
+	const f = await idleHost(t);
+	await f.send({ t: 'test-race', how });
+	await f.sweep(IDLE_MINUTE);
+	assert.equal(f.child.releaseQueries, 1);
+	assert.equal(f.child.proc.stdin.writableEnded, false);
+	await f.sweep(IDLE_MINUTE - 1);
+	assert.equal(f.child.releaseQueries, 1);
+	await f.sweep(1);
+	assert.equal(f.child.releaseQueries, 2);
+	assert.equal(f.child.closedWhenIdle, true);
+});
+
+for (const state of ['off', 'invalid']) test(`SessionHost: changing policy to ${state} in the commit round trip cancels EOF`, async t => {
+	const f = await idleHost(t);
+	await f.send({ t: 'test-race', how: `commit policy ${state}` });
+	await f.sweep(IDLE_MINUTE);
+	assert.equal(f.child.releaseQueries, 1);
+	assert.equal(f.child.proc.stdin.writableEnded, false);
+	assert.equal(f.host.idleCloseMinutes, 0);
+	await f.sweep(IDLE_MINUTE * 2);
+	assert.equal(f.child.releaseQueries, 1, 'still off');
+	f.config(1);
+	await f.sweep(0);
+	assert.equal(f.child.releaseQueries, 2);
+	assert.equal(f.child.closedWhenIdle, true, 'the canceled gate admitted a retry');
+});
+
+test('SessionHost: wall-clock jumps do not spend or extend the idle grace', async t => {
+	const f = await idleHost(t);
+	f.jumpWall(IDLE_MINUTE * 20);
+	await f.sweep(0);
+	assert.equal(f.child.releaseQueries, 0);
+	f.jumpWall(-IDLE_MINUTE * 10);
+	await f.sweep(IDLE_MINUTE - 1);
+	assert.equal(f.child.releaseQueries, 0);
+	await f.sweep(1);
+	assert.equal(f.child.closedWhenIdle, true);
+});
+
+test('SessionHost: live policy off, a panel command restarts the clock, and an idle close frees the slot and resumes the same file', async t => {
+	const f = await idleHost(t, 0);
+	await f.sweep(IDLE_MINUTE * 20);
+	assert.equal(f.child.releaseQueries, 0, '0 is off');
+	await f.command({ t: 'refresh', sessionId: f.sessionId });
+	f.config(2);
+	await f.sweep(IDLE_MINUTE);
+	assert.equal(f.child.releaseQueries, 0);
+	await f.send({ t: 'test-frame', frame: { t: HOSTED_ACTIVITY } });
+	await f.sweep(IDLE_MINUTE * 2 - 1);
+	assert.equal(f.child.releaseQueries, 0);
+	await f.sweep(1);
+	assert.equal(f.child.closedWhenIdle, true);
+	assert.equal(f.host.children.size, 0);
+	assert.equal((await f.command({ t: 'sessions', folder: f.folder })).sessions[0].sessionId, f.sessionId);
+	assert.deepEqual(await f.command({ t: 'start', folder: f.folder, resume: f.sessionId }), { sessionId: f.sessionId });
+	assert.equal([...f.host.children][0].file, f.child.file);
 });

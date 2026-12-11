@@ -17,6 +17,23 @@ async function until(check: () => unknown) {
 function logDirectory() {
 	return join(tmpdir(), readdirSync(tmpdir()).find((p) => p.startsWith(`pi-shells-${process.pid}-`))!);
 }
+test("ShellView.holdCount includes unnamed foreground commands and counts a handover once", async t => {
+	const session = new ShellSession();
+	t.after(() => session.close());
+	const counts: number[] = [];
+	session.view.subscribe(() => counts.push(session.view.holdCount()));
+	const control = { release() {}, abort() {} };
+	const foreground = session.attach({ command: "owner command", quiet: true, wake: "none" }, control)!;
+	assert.deepEqual(session.view.foreground(), [], "a user's command has no tool-call id");
+	assert.equal(session.view.holdCount(), 1);
+	assert.deepEqual(foreground.background("user"), { state: "running" });
+	assert.equal(session.view.holdCount(), 1);
+	const other = session.attach({ command: "model command", call: "tool-1", wake: "none" }, control)!;
+	other.end({ exitCode: 0 });
+	foreground.end({ exitCode: 0 });
+	assert.deepEqual(counts, [1, 1, 2, 1, 0]);
+});
+
 test("runner: raw private capped log; sanitized read and detached view snapshots; deletes logs at end", async (t) => {
 	const session = new ShellSession(undefined, undefined, 12);
 	t.after(() => session.close());

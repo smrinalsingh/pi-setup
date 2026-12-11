@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { saveConfig } from '../../lib/remote-control/config.ts';
+import { HOSTED_HOLDS } from '../../lib/remote-control/hosted-holds.ts';
 import { daemonPath, daemonRequest, livePath, markerPath, probeSocket } from '../../lib/remote-control/takeover-local.mjs';
 import { RELEASE_GATE } from '../../lib/remote-control/takeover.ts';
 import { saveDaemonConfig } from '../../lib/remote-daemon/storage.mjs';
@@ -139,7 +140,7 @@ test('real Pi takeover: folders, start, resume, interrupted markers, release, bo
 	// A Pi outside the daemon holds the file. Give it a test-owned IPC pipe to exercise the exact
 	// child-side admission window without racing the daemon's immediate EOF after the acknowledgment.
 	const rpcArgs = ['--mode', 'rpc', '--session', file];
-	holder = launch('pi', rpcArgs, { cwd, env: { ...env, PI_RC: '1', PI_RC_HOSTED: '1' }, ipc: true });
+	holder = launch('pi', [...rpcArgs, '-e', join(import.meta.dirname, 'probe.ts')], { cwd, env: { ...env, PI_RC: '1', PI_RC_HOSTED: '1' }, ipc: true });
 	const held = await waitOpen(socket, { mode: 'rpc', pid: holder.p.pid });
 	assert.equal(held.file, file);
 	const manualAgent = await hub.peer('/agent', sessionId);
@@ -155,6 +156,25 @@ test('real Pi takeover: folders, start, resume, interrupted markers, release, bo
 	holder.p.send({ t: RELEASE_GATE, reqId: 1, cancel: true });
 	holder.p.send({ ...gate, reqId: 2, file: file + '.other' });
 	assert.equal((await until(() => gateFrames.find(f => f.reqId === 2), 'cancel processed, mismatched file refused')).error, 'not_available');
+	await ok(manualAgent, { t: 'get_commands' });
+	const idleGate = { ...gate, idle: true };
+	const holds = async state => {
+		const mark = gateFrames.length;
+		holder.p.send({ t: 'test-idle-compaction', state });
+		return until(() => gateFrames.slice(mark).find(f => f.t === HOSTED_HOLDS && f.idleCompact === state), `child holds: ${state}`);
+	};
+	await holds('armed');
+	holder.p.send({ ...idleGate, reqId: 3 });
+	assert.equal((await until(() => gateFrames.find(f => f.reqId === 3), 'idle gate checks armed compaction')).error, 'busy');
+	await holds(null);
+	holder.p.send({ ...idleGate, reqId: 4 });
+	assert.equal((await until(() => gateFrames.find(f => f.reqId === 4), 'idle gate closes admission')).ok, true);
+	assert.equal((await manualAgent.cmd({ t: 'prompt', text: '/name not-admitted' })).error, 'busy');
+	await holds('running');
+	holder.p.send({ ...idleGate, reqId: 4, commit: true });
+	assert.equal((await until(() => gateFrames.find(f => f.reqId === 4 && f.commit), 'idle gate rechecks at commit')).error, 'busy');
+	holder.p.send({ t: RELEASE_GATE, reqId: 4, cancel: true });
+	await holds(null); // FIFO: the cancellation reopens admission before this report.
 	await ok(manualAgent, { t: 'get_commands' });
 	const signalled = await holder.stop('SIGTERM');
 	assert.ok(signalled.code === 143 || signalled.signal === 'SIGTERM', JSON.stringify(signalled));

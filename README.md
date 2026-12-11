@@ -255,8 +255,11 @@ that lets the panel start pi without an open terminal. Install it separately on 
    or unlock an encrypted home. The service gets its own PATH and reads your pi config; shell-only provider
    keys, SSH agents and interactive secret helpers may not be available to it.
 4. In the Pi panel choose the machine and folder to start a session. You can return to a session the daemon
-   started if pi saved a transcript. After 12 hours without a turn, prompt or compaction, the daemon ends the
-   session even if the panel is open. Don't resume the same session in a terminal and on the panel at the same time.
+   started if pi saved a transcript. By default, the daemon closes hosted sessions after 10 continuously idle
+   minutes, even if the panel is open. Waiting dialogs, running shells or subagents, and armed idle compaction
+   keep a session open. Change `idleCloseMinutes` in `remote-daemon.json` (0 turns closing off); check it with
+   `pi-rc status`. Terminal sessions are not closed by this rule. Don't resume the same session in a terminal
+   and on the panel at the same time.
 
 **What you are allowing:** Any Home Assistant admin (anyone who can open the Pi panel) can start pi on this
 machine **as you**, at any time, with no one at it. Without the service they can only drive sessions you chose

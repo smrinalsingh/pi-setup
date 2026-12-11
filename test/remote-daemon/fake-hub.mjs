@@ -63,8 +63,9 @@ export async function startHub(port = 0, token = 'secret-local-only', serverFor 
 			send(msg) {
 				const payload = Buffer.from(JSON.stringify(msg));
 				const l = payload.length;
-				if (l >= 65536) throw Error('oversized test frame');
-				s.write(Buffer.concat([Buffer.from(l < 126 ? [129, l] : [129, 126, l >> 8, l & 255]), payload]));
+				const header = Buffer.from(l < 126 ? [129, l] : l < 65536 ? [129, 126, l >> 8, l & 255] : [129, 127, 0, 0, 0, 0, 0, 0, 0, 0]);
+				if (l >= 65536) header.writeBigUInt64BE(BigInt(l), 2);
+				s.write(Buffer.concat([header, payload]));
 			},
 			async cmd(cmd) {
 				const reqId = randomUUID();

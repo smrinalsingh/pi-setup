@@ -3,6 +3,83 @@ import type { IdleCompactionEnd } from "../idle-compact/quiet.ts";
 import { classifySlashPrompt, type CommandInfo, piCommandName, RUNS_WHILE_BUSY } from "./slash.ts";
 
 export const COMPACTION_IN_PROGRESS = "compaction in progress, try again when it finishes";
+export const HOSTED_PROMPT = "hosted-prompt";
+const HOSTED_PROMPT_HELLO_MS = 500;
+
+type PromptChannel = Pick<NodeJS.Process, "connected" | "send" | "on" | "off">;
+
+export class HostedPromptClient {
+	supported = false;
+	private nextId = 0;
+	private pending = new Map<number, (error?: string) => void>();
+	private finishHello?: () => void;
+
+	private channel: PromptChannel;
+
+	constructor(channel: PromptChannel) { this.channel = channel; }
+
+	get admitting(): boolean { return this.pending.size > 0; }
+
+	connect(): Promise<void> {
+		return new Promise(resolve => {
+			const timer = setTimeout(() => this.finishHello?.(), HOSTED_PROMPT_HELLO_MS);
+			this.finishHello = () => {
+				clearTimeout(timer);
+				this.finishHello = undefined;
+				resolve();
+			};
+			this.channel.on("message", this.receive);
+			this.channel.on("disconnect", this.close);
+			this.send({ t: HOSTED_PROMPT, op: "hello" }, () => this.close());
+		});
+	}
+
+	close = (): void => {
+		this.channel.off("message", this.receive);
+		this.channel.off("disconnect", this.close);
+		this.finishHello?.();
+		for (const finish of this.pending.values()) finish("session is closing");
+	};
+
+	submit(content: PromptContent, streamingBehavior?: "steer" | "followUp"): Promise<void> {
+		const message = typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+		const images = typeof content === "string" ? undefined : content.filter(part => part.type === "image");
+		const id = ++this.nextId;
+		return new Promise((resolve, reject) => {
+			const finish = (error?: string) => {
+				this.pending.delete(id);
+				if (error) reject(new Error(error));
+				else resolve();
+			};
+			this.pending.set(id, finish);
+			this.send({ t: HOSTED_PROMPT, op: "submit", id, message, images, streamingBehavior }, () => finish("session is closing"));
+		});
+	}
+
+	private receive = (message: unknown): void => {
+		const r = message as { t?: unknown; op?: unknown; id?: unknown; error?: unknown } | null;
+		if (r?.t !== HOSTED_PROMPT) return;
+		if (r.op === "ready") {
+			this.supported = true;
+			this.finishHello?.();
+		} else if (r.op === "reply" && typeof r.id === "number") {
+			const finish = this.pending.get(r.id);
+			if (!finish) return;
+			if (typeof r.error === "string") return finish(r.error);
+			// Resolve admission in this turn so the panel reply can run before Pi reads the prompt.
+			// A slash handler can shut down the agent socket as soon as the prompt is dispatched.
+			this.send({ t: HOSTED_PROMPT, op: "dispatch", id: r.id }, () => finish("session is closing"));
+			finish();
+		}
+	};
+
+	private send(frame: object, failed: () => void): void {
+		try {
+			if (!this.channel.connected || !this.channel.send) return failed();
+			this.channel.send(frame, error => { if (error) failed(); });
+		} catch { failed(); }
+	}
+}
 
 export async function waitForQuietCompaction(finished: Promise<IdleCompactionEnd>, ownerPrompt: () => void, timeoutMs = 3_000): Promise<void> {
 	ownerPrompt();

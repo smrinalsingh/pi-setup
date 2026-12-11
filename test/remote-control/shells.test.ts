@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test, type TestContext } from "node:test";
-import { Shells, shellsValue } from "../../lib/remote-control/shells.ts";
+import { Shells, shellHoldCount, shellsValue } from "../../lib/remote-control/shells.ts";
 import type { JobInfo } from "../../lib/shells/jobs.ts";
 import { OutputTail } from "../../lib/shells/output.ts";
 import { SHELLS_KEY } from "../../lib/shells/registry.ts";
@@ -44,7 +44,7 @@ function fixture(t: TestContext) {
 		changes.on("change", fn);
 		return () => changes.off("change", fn);
 	} };
-	const global = globalThis as typeof globalThis & { [SHELLS_KEY]?: { get(key: object): ShellView | undefined } };
+	const global = globalThis as typeof globalThis & { [SHELLS_KEY]?: { get(key: object): Omit<ShellView, 'holdCount'> | undefined } };
 	const previous = global[SHELLS_KEY];
 	global[SHELLS_KEY] = { get: (key) => input.installed && key === manager ? view : undefined };
 	const newReporter = () => new Shells({
@@ -59,6 +59,13 @@ function fixture(t: TestContext) {
 	});
 	return { clock, bus, changes, manager, jobs, attached, adoptedCalls, sent, reporter, newReporter, input, list, read, stop, foreground, calls, assignId, background };
 }
+
+test("shellHoldCount includes lost jobs from a pre-update shell view after reload", t => {
+	const { manager, jobs, attached } = fixture(t);
+	jobs.push(job("s1", "lost"), job("s2"), job("s3", "exited"));
+	attached.push({ toolCallId: "foreground", command: "make", startedAt: 0, lastLine: "" });
+	assert.equal(shellHoldCount(manager), 3);
+});
 
 test("shellsValue projects only §14 fields, with bounded strings, valid IDs and a PID only for lost jobs", () => {
 	const line = "界".repeat(199) + "🙂";

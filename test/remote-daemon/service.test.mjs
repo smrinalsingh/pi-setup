@@ -21,7 +21,7 @@ const enableLinger = `loginctl --no-ask-password enable-linger ${user}`;
 const manager = s => JSON.parse(text(join(s.root, 'manager.json')));
 const setManager = (s, patch) => writeFileSync(join(s.root, 'manager.json'), JSON.stringify({ ...manager(s), ...patch }));
 const inst = (s, ...folders) => s.run(['install', '--yes', ...(folders.length ? folders : [s.folder])]);
-const cfg = (folders, capacity = 4) => ({ version: 1, folders, capacity });
+const cfg = (folders, capacity = 16, idleCloseMinutes = 10) => ({ version: 1, folders, capacity, idleCloseMinutes });
 
 test('parseArgs: known forms only; -- makes leading-dash paths literal', () => {
 	assert.deepEqual(parseArgs(['install', '--yes', '--', '-dir']), { cmd: 'install', op: 'install', folders: ['-dir'], yes: true });
@@ -225,7 +225,7 @@ test('status: absent/stopped/no manager/live daemon and stale versions; ignores 
 	writeFileSync(join(s.root, 'offline'), ''); assert.match(s.run(['status']), /user systemd unavailable; unit file installed/);
 	rmSync(join(s.root, 'offline')); s.run(['restart']);
 	statusWriter(s.dir, '0.5.0')('connected', [{ sessionId: 'test-session' }]);
-	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nDaemon version: running 0.5.0, installed 0.19.0 — run pi-rc restart/);
+	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nClose when idle: after 10 min\nDaemon version: running 0.5.0, installed 0.20.0 — run pi-rc restart/);
 	const file = join(s.dir, STATUS_FILE); assert.equal(mode(file), 0o600);
 	writeFileSync(file, JSON.stringify({ ...runningStatus(s.dir), identity: 'old boot' }));
 	assert.doesNotMatch(s.run(['status']), /test-session|run pi-rc restart/);
@@ -257,7 +257,7 @@ test('bootstrap apply links the installed checkout (survives replacement), detec
 	chmodSync(target, 0o600); assert.match(setup('check').stdout, /not an executable regular file/); assert.notEqual(setup('apply').status, 0);
 	rmSync(target); mkdirSync(target); assert.match(setup('check').stdout, /not an executable regular file/);
 	rmSync(s.launcher); writeFileSync(s.launcher, 'not ours'); assert.notEqual(setup('apply').status, 0); assert.equal(text(s.launcher), 'not ours');
-	assert.equal(installedVersion(), '0.19.0');
+	assert.equal(installedVersion(), '0.20.0');
 });
 
 for (const leaf of ['config', 'unit']) test(`install rolls back a ${leaf} write failure without removing the obstacle; retry succeeds`, t => {
@@ -325,9 +325,9 @@ test('install refuses every linked or non-regular daemon name, including danglin
 	assert.ok(!existsSync(missing)); assert.deepEqual(s.log(), []);
 });
 
-test('hand-written config: install shows old folders before consent, preserves capacity; uninstall requires a generated unit except for purge', t => {
+test('hand-written config: install shows old folders before consent, preserves capacity and idle policy; uninstall requires a generated unit except for purge', t => {
 	const s = sandbox(t); s.pair();
-	const old = cfg([s.root, s.dir], 7);
+	const old = cfg([s.root, s.dir], 7, 0);
 	saveDaemonConfig(s.dir, old);
 	const record = join(s.dir, SESSION_RECORD), lock = join(s.dir, 'remote-daemon.lock'), snapshot = join(s.dir, STATUS_FILE);
 	for (const file of [record, lock, snapshot]) writeFileSync(file, 'keep');
@@ -342,7 +342,10 @@ test('hand-written config: install shows old folders before consent, preserves c
 	const notice = out.split('Type INSTALL')[0];
 	assert.ok(notice.includes(`This replaces the current folder list:\n  ${s.root}\n  ${s.dir}\n`));
 	assert.match(notice, /Lingering stays on after uninstall/);
-	assert.deepEqual(JSON.parse(text(s.config)), cfg([s.folder], 7));
+	assert.deepEqual(JSON.parse(text(s.config)), cfg([s.folder], 7, 0));
+	assert.match(s.run(['status']), /^Close when idle: off$/m);
+	saveDaemonConfig(s.dir, cfg([s.folder], 7, 31));
+	assert.match(s.run(['status']), /^Close when idle: after 31 min$/m);
 });
 
 for (const fixture of ['unit-not-visible', 'fragment-on-reload', 'drop-ins-on-reload']) test(`install: manager ${fixture} after reload, refuses before enable/start and undoes writes`, t => {

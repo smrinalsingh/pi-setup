@@ -58,7 +58,7 @@ test('checkSessionFile rejects missing, wrong type, replaced/foreign header, oth
 
 test('private config and record round-trip, permission and corrupt-record refusals', t => {
 	const dir = temp(t),
-		config = { version: 1, capacity: 4, folders: [dir] },
+		config = { version: 1, capacity: 4, idleCloseMinutes: 10, folders: [dir] },
 		r = {
 			sessionId: 's1',
 			folder: folderFor(dir).id,

@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HostedChild, hostedEnv, RpcLines } from '../../lib/remote-daemon/child.mjs';
+import { Activity } from '../../lib/remote-daemon/policy.mjs';
 import { startHub, until } from './fake-hub.mjs';
 
 test('hostedEnv: fixed attachment, absolute PATH, no inherited child flags; retain the sandbox temp root', () => {
@@ -40,6 +41,93 @@ test('RpcLines splits at LF only, supports split UTF-8/CRLF, ignores diagnostics
 	lines.push(Buffer.from('{}\n' + 'z'.repeat(65) + '\n{"after":true}\n'));
 	assert.deepEqual(seen, [msg, {}, { after: true }]);
 	assert.ok(lines.buf.length <= 64);
+});
+
+function promptChild(idleNow) {
+	const writes = [];
+	const child = Object.assign(Object.create(HostedChild.prototype), {
+		promptQueries: 0,
+		promptAdmissions: new Map(),
+		pendingPrompts: new Map(),
+		inputQueue: [], controlBytes: 0, promptBytes: 0,
+		activity: new Activity(Date.now, idleNow),
+		proc: { stdin: { write: (line, done) => writes.push({ line, done }) } },
+		fail(reason) { assert.fail(reason); }
+	});
+	let requestId = 0;
+	const submit = prompt => {
+		const id = ++requestId;
+		const error = child.admitPrompt({ ...prompt, id });
+		if (!error) child.dispatchPrompt(id);
+		return error;
+	};
+	return { child, writes, submit };
+}
+
+test('HostedChild matches prompt dispositions and transfers a dispatched hold to agent_start', () => {
+	const { child, writes, submit } = promptChild();
+	const images = [{ type: 'image', data: 'abc', mimeType: 'image/png' }];
+	for (const disposition of ['started', 'queued', 'handled', 'failed']) {
+		submit({ message: 'prompt', images, streamingBehavior: 'followUp' });
+		const { line, done } = writes.shift();
+		done();
+		const wrote = JSON.parse(line);
+		assert.deepEqual(wrote, { id: `host-prompt-${child.promptQueries}`, type: 'prompt', message: 'prompt', images, streamingBehavior: 'followUp' });
+		const response = { type: 'response', command: 'prompt', id: wrote.id, success: true };
+		child.record(response);
+		child.record({ ...response, id: 'other', data: { disposition: 'started' } });
+		assert.equal(child.pendingPrompts.size, 1);
+		child.record(disposition === 'failed' ? { ...response, success: false } : { ...response, data: { disposition } });
+		assert.equal(child.pendingPrompts.size, 0);
+	}
+	submit({ message: 'dispatched' });
+	submit({ message: 'still buffered' });
+	child.record({ type: 'agent_start' });
+	assert.equal(child.pendingPrompts.size, 2, 'the start with a matching disposition does not release another prompt');
+	child.record({ type: 'agent_settled' });
+	child.record({ type: 'agent_start' });
+	assert.deepEqual([...child.pendingPrompts.keys()], ['host-prompt-6'], 'the daemon-buffered prompt is not released');
+	assert.equal(child.activity.busy, true);
+	child.clearInput();
+});
+
+test('HostedChild requires 120 seconds continuously idle without pending messages to expire a prompt hold', () => {
+	let elapsed = 0;
+	const { child, writes, submit } = promptChild(() => elapsed);
+	child.activity.reportHolds({ busy: false, dialog: false, shells: 0, subagents: 0, idleCompact: null });
+	submit({ message: 'deferred' });
+	writes.shift().done();
+	elapsed += 119_999;
+	child.record({ type: 'queue_update', steering: ['queued'] });
+	elapsed += 120_000;
+	assert.equal(child.releaseBusy(), true);
+	assert.equal(child.pendingPrompts.size, 1);
+	child.record({ type: 'queue_update', steering: [] });
+	elapsed += 119_999;
+	assert.equal(child.releaseBusy(), true);
+	elapsed++;
+	assert.equal(child.releaseBusy(), false);
+	assert.equal(child.activity.lastIdleReset, elapsed, 'expiration starts a fresh idle-close grace');
+});
+
+test('HostedChild refuses an oversized or backlogged prompt without using the control queue budget', () => {
+	const { child, writes, submit } = promptChild();
+	const cap = 16 * 1024 * 1024;
+	const overhead = Buffer.byteLength(JSON.stringify({ id: 'host-prompt-1', type: 'prompt', message: '' }) + '\n');
+	assert.equal(child.admitPrompt({ id: 10, message: 'x'.repeat(cap - overhead) }), undefined);
+	assert.equal(writes.length, 0, 'the frame is reserved but has not been dispatched to Pi');
+	assert.equal(submit({ message: 'overflow' }), 'prompt queue is full');
+	child.dispatchPrompt(10);
+	assert.equal(writes[0].line.length, cap);
+	child.write({ type: 'get_state' });
+	assert.equal(child.inputQueue.length, 2);
+	writes.shift().done();
+	assert.deepEqual(JSON.parse(writes[0].line), { type: 'get_state' });
+	writes.shift().done();
+	assert.equal(submit({ message: 'x'.repeat(cap - overhead + 1) }), 'prompt is too large');
+	assert.equal(child.pendingPrompts.size, 1, 'only the admitted prompt started a hold');
+	assert.equal(submit({ message: 'next' }), undefined);
+	writes.shift().done();
 });
 
 test('a child that cannot return get_state rejects start on its deadline and is reaped (short injected deadline)', async t => {
@@ -122,7 +210,7 @@ test('HostedChild resets the 30 s stdin stall deadline after a write drains', t 
 	const writes = [];
 	const child = Object.assign(Object.create(HostedChild.prototype), {
 		inputQueue: [],
-		inputBytes: 0,
+		controlBytes: 0,
 		proc: { stdin: { write: (_line, done) => writes.push(done) } },
 		fail(reason) { this.failure = reason; }
 	});
@@ -163,11 +251,12 @@ process.on('message', m => {
 input.on('line', line => {
 	const rec = JSON.parse(line);
 	if (rec.type === 'get_state') {
+		if (rec.id !== 'host-state') appendFileSync(${JSON.stringify(file)}, 'query\\n');
 		send({ id: rec.id, type: 'response', command: 'get_state', success: true, data: { sessionId: 'fixture', sessionFile: '/fixture.jsonl' } });
 		if (rec.id === 'host-state') {
 			input.pause();
 			for (const id of ['first', 'second']) send({ type: 'extension_ui_request', id, method: 'editor', title: id });
-		} else appendFileSync(${JSON.stringify(file)}, 'query\\n');
+		}
 	} else appendFileSync(${JSON.stringify(file)}, rec.id + ':' + (rec.type === 'extension_ui_response' && rec.value === value(rec.id)) + '\\n');
 }).on('close', () => process.exit(0));
 `, { mode: 0o700 });

@@ -10,6 +10,7 @@ import { type Clock } from "../../lib/idle-compact/idle-compactor.ts";
 import { hasCompactableHistory } from "../../lib/idle-compact/preflight.ts";
 import { idleCompactionAttempt, IDLE_COMPACTION_COMMITTED, markIdleCompaction } from "../../lib/idle-compact/quiet.ts";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../../lib/idle-compact/settings.ts";
+import { IDLE_COMPACTION_STATE, type IdleCompactionState } from "../../lib/idle-compact/state.ts";
 
 const model = { api: "anthropic-messages", provider: "fixture", id: "model", contextWindow: 800_000 };
 const body = { model: model.id, stream: true, max_tokens: 16_000, system: [{ type: "text", cache_control: { type: "ephemeral" } }],
@@ -36,6 +37,7 @@ function fixture(t: TestContext, options: { mode?: string; child?: boolean; sett
 	const events = new Map<string, (...args: any[]) => any>();
 	const remote = new Map<string, (v: any) => void>();
 	const notes: string[] = [], panel: any[] = [], requests: any[] = [], commits: any[] = [];
+	const states: IdleCompactionState[] = [];
 	let command: (args: string, ctx: any) => Promise<void>;
 	let key: ((s: string) => unknown) | undefined;
 	let pending = false, idle = true, sid = options.sid ?? randomUUID();
@@ -75,7 +77,13 @@ function fixture(t: TestContext, options: { mode?: string; child?: boolean; sett
 		registerCommand: (_name: string, spec: { handler: typeof command }) => { command = spec.handler; },
 		events: {
 			on: (name: string, fn: (v: any) => void) => { remote.set(name, fn); return () => remote.delete(name); },
-			emit: (name: string, v: any) => { if (name === IDLE_COMPACTION_COMMITTED) panel.push(v); else remote.get(name)?.(v); },
+			emit: (name: string, v: any) => {
+				if (name === IDLE_COMPACTION_COMMITTED) panel.push(v);
+				else if (name === IDLE_COMPACTION_STATE) {
+					assert.equal(typeof v.sessionId, "string");
+					states.push(v.state);
+				} else remote.get(name)?.(v);
+			},
 		},
 	};
 	bindIdleCompact(pi as unknown as ExtensionAPI, file, clock, options.child ?? false);
@@ -106,7 +114,7 @@ function fixture(t: TestContext, options: { mode?: string; child?: boolean; sett
 		preparation: { firstKeptEntryId: "cut", tokensBefore: 312_123, isSplitTurn: true,
 			fileOps: { read: new Set(["a", "b"]), written: new Set(["b"]), edited: new Set(["c"]) } },
 	});
-	return { file, ctx, timers, notes, panel, requests, commits, turn, advance, delay, fire, accept, hook, emit,
+	return { file, ctx, timers, notes, panel, states, requests, commits, turn, advance, delay, fire, accept, hook, emit,
 		command: (a = "") => command(a, ctx), key: (s: string) => key?.(s),
 		panelPrompt: (other = false) => pi.events.emit("remote-control:owner-prompt", { sessionId: other ? "other" : sid }),
 		pending: (queued = true) => { pending = queued; }, busy: () => { idle = false; },
@@ -322,6 +330,7 @@ test("late timer skips the request after the grace period", async t => {
 	f.turn();
 	await f.advance(f.delay + 240_001);
 	assert.equal(f.requests.length, 0);
+	assert.deepEqual(f.states, ["armed", null]);
 	await f.command();
 	assert.match(f.notes.at(-1)!, /Last result: not committed: too late \(58 min\)/);
 });
@@ -409,14 +418,21 @@ for (const action of ["moveLeaf", "switchSession", "pending", "abortSignal"] as 
 test("hook uses pi's prepared cut even for a split turn and preserves usage and file operations", async t => {
 	const f = fixture(t);
 	f.turn();
-	await f.fire();
+	const grace = 10 * 60_000 + 1;
+	await f.advance(grace);
+	assert.deepEqual(f.states, ["armed"], "still held after the daemon's default grace time");
+	await f.advance(f.delay - grace);
+	assert.equal(f.requests.length, 1);
+	assert.deepEqual(f.states, ["armed", "running"]);
 	await f.accept();
 	const attempt = f.commits[0];
+	assert.deepEqual(f.states, ["armed", "running"], "no change from replay to native commit");
 	f.busy(); // Pi calls the hook during native compaction, so isIdle is false here.
 	const result = f.hook(attempt.customInstructions).compaction;
 	assert.deepEqual(result, { firstKeptEntryId: "cut", tokensBefore: 312_123, summary: "checkpoint\n\n<read-files>\na\n</read-files>\n\n<modified-files>\nb\nc\n</modified-files>", usage: goodReply.usage,
 		details: { readFiles: ["a"], modifiedFiles: ["b", "c"] } });
 	attempt.onComplete({ ...result, estimatedTokensAfter: 23_500 });
+	assert.deepEqual(f.states, ["armed", "running", null]);
 	assert.equal(f.attempt(), undefined);
 	assert.equal(f.panel.length, 1);
 	assert.equal(f.panel[0].text, f.notes[0]);

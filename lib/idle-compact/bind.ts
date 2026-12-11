@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { allowedMode, type Clock, IdleCompactor } from "./idle-compactor.ts";
+import { IDLE_COMPACTION_STATE } from "./state.ts";
 import { formatTokens, IDLE_COMPACTION_COMMITTED } from "./quiet.ts";
 import { commandCompletions, loadSettings, parseCommand, saveSettings, tokenFloor } from "./settings.ts";
 import { isTerminalPresenceInput } from "../remote-control/presence.ts";
@@ -27,7 +28,7 @@ export function bindIdleCompact(pi: ExtensionAPI, configFile: string, clock: Clo
 		const sessionId = ctx.sessionManager.getSessionId();
 		compactor = new IdleCompactor(ctx, loadSettings(configFile), clock, () => pi.getSettings(), (requestId, text) => {
 			pi.events.emit(IDLE_COMPACTION_COMMITTED, { requestId, sessionId, text });
-		});
+		}, state => pi.events.emit(IDLE_COMPACTION_STATE, { sessionId, state }));
 		if (ctx.mode === "tui") offKey = ctx.ui.onTerminalInput(data => {
 			if (data === "\x1b" || isTerminalPresenceInput(data)) input();
 		});

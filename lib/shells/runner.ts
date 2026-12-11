@@ -17,6 +17,8 @@ export interface Launch {
 }
 export interface ShellView {
 	list(): JobInfo[];
+	/** Includes attached commands without a tool-call id and lost groups not yet verified gone. */
+	holdCount(): number;
 	/** Also an attached model command's output, by the id `assignId` gave it. */
 	read(id: string, options?: ReadOptions): ReturnType<OutputTail["read"]> & Pick<JobInfo, "state" | "exit">;
 	/** On an attached model command: ends its call as an error ending "Command stopped by the user". */
@@ -137,6 +139,8 @@ export class ShellSession {
 	/** Attached foreground commands: not jobs (not listed, counted, woken or logged) until handed over. */
 	private attached = new Set<Foreground>();
 	private finished: string[] = [];
+	// Keep unresolved groups even after their finished job record is pruned.
+	private lostGroups = new Set<number>();
 	private listeners = new Set<() => void>();
 	private disposed = false;
 	private directory?: string;
@@ -153,6 +157,12 @@ export class ShellSession {
 		this.wakes = new WakeBatcher(c, limits);
 		this.view = Object.freeze({
 			list: () => orderJobs(Array.from(this.jobs.values(), (j) => ({ ...j.info }))),
+			holdCount: () => {
+				for (const pgid of this.lostGroups) if (!groupMayRemain(pgid)) this.lostGroups.delete(pgid);
+				let count = this.attached.size + this.lostGroups.size;
+				for (const job of this.jobs.values()) if (job.info.state === "running") count++;
+				return count;
+			},
 			read: (id: string, opts?: ReadOptions) => {
 				const f = this.attachedById(id);
 				if (f) return { state: "running" as const, exit: null, ...f.tail.read(opts) };
@@ -496,7 +506,9 @@ export class ShellSession {
 			// SIGKILL only guarantees delivery to *some* member. Give an expected sweep
 			// the drain interval to complete before treating a positive probe as a loss.
 			const expectedSweep = job.forced || sweepSignal;
-			if (hostExit?.groupPresent && (!expectedSweep || (host?.pid && groupMayRemain(host.pid)))) {
+			const pgid = host?.pid;
+			if (pgid && hostExit?.groupPresent && (!expectedSweep || groupMayRemain(pgid))) {
+				this.lostGroups.add(pgid);
 				if (commandPid !== undefined) info.pid = commandPid;
 				reason = job.lossAdvice = lostAdvice(info, cwd);
 				finish(info, "lost", "Shell helper exited before cleanup could be confirmed", now);
@@ -602,6 +614,7 @@ export class ShellSession {
 		}
 		this.wakes.clear();
 		this.jobs.clear();
+		this.lostGroups.clear();
 		this.removeLogs();
 	}
 	removeLogs() {
