@@ -57,13 +57,21 @@ export class PendingMessages {
 	private readonly followUp: PendingEntry[] = [];
 	private imageSize = 0;
 
+	private readonly attachments?: (text: string) => { text: string; files: readonly unknown[] } | undefined;
+
+	constructor(attachments?: PendingMessages["attachments"]) { this.attachments = attachments; }
+
 	get queued() { return this.steering.length + this.followUp.length; }
 	entries() { return [...this.steering, ...this.followUp]; }
 
 	state() {
 		const steers = this.steering.slice(0, PENDING_LIMIT);
 		const entries = steers.concat(this.followUp.slice(0, PENDING_LIMIT - steers.length));
-		return { queued: this.queued, pending: entries.map(({ id, mode, display, imageCount }) => ({ id, mode, text: display, images: imageCount })) };
+		return { queued: this.queued, pending: entries.map(({ id, mode, text, display, imageCount }) => {
+			const projected = text.includes("Attached file: ") ? this.attachments?.(text) : undefined;
+			return { id, mode, text: projected?.files.length ? displayText(projected.text) : display, images: imageCount,
+				...(projected?.files.length && { attachments: projected.files.length }) };
+		}) };
 	}
 
 	input(text: string, mode: PendingMode | undefined, images: readonly PromptImage[] = [], expansion?: PendingEntry["expansion"]) {

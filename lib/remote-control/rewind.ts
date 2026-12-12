@@ -1,6 +1,7 @@
 // Going back, editing a message and branching from the panel (DESIGN.md §16): the checks, the replies, the
 // versions list, the `alt` counts, the hidden command's arguments and the session origin. No pi imports:
 // entries are handled as plain JSON-shaped data in file order (`getEntries()`).
+import { projectAttachments } from "./attachments.ts";
 import { closeSync, constants as C, fstatSync, openSync, readSync } from "node:fs";
 import { contentText } from "./items.ts";
 
@@ -151,7 +152,7 @@ export function navigateMove(leaf: Entry): TreeMove {
 }
 
 export type ReplyImage = { data: string; mimeType: string };
-export type MessageReply = { text: string; images: ReplyImage[]; imagesOmitted: number };
+export type MessageReply = { text: string; images: ReplyImage[]; imagesOmitted: number; attachmentsOmitted?: number };
 
 /** The first `max` characters, without splitting a surrogate pair. */
 export function cutText(text: string, max: number): string {
@@ -168,7 +169,7 @@ const validBase64 = (s: string) => s.length > 0 && s.length % 4 === 0 && BASE64.
  * at most 20 and while their total base64 stays within 6 MiB; the rest (and any image the hub would not keep or
  * whose base64 is malformed) are counted, up to 999.
  */
-export function messageReply(message: Any, maxImageChars = REWIND_IMAGES_MAX): MessageReply {
+export function messageReply(message: Any, maxImageChars = REWIND_IMAGES_MAX, stripAttachments = false): MessageReply {
 	const images: ReplyImage[] = [];
 	let omitted = 0;
 	let total = 0;
@@ -184,7 +185,10 @@ export function messageReply(message: Any, maxImageChars = REWIND_IMAGES_MAX): M
 		total += b.data.length;
 		images.push({ data: b.data, mimeType: b.mimeType });
 	}
-	return { text: cutText(contentText(message?.content), REWIND_TEXT_MAX), images, imagesOmitted: Math.min(omitted, IMAGES_OMITTED_MAX) };
+	const content = contentText(message?.content);
+	const projected = stripAttachments ? projectAttachments(content, Infinity) : undefined;
+	return { text: cutText(projected?.text ?? content, REWIND_TEXT_MAX), images, imagesOmitted: Math.min(omitted, IMAGES_OMITTED_MAX),
+		...(projected?.files.length && { attachmentsOmitted: Math.min(projected.files.length, IMAGES_OMITTED_MAX) }) };
 }
 
 /** Children of every entry id (`null` for roots), in file order: the last one is the newest. */

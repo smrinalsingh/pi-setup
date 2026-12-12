@@ -718,11 +718,11 @@ async function main() {
 			assert.equal(hub.since().filter(ofType("auth")).length, 1, "old instance does not reconnect");
 		});
 
-		await step("process exit sends bye shutdown", async () => {
+		await step("process exit sends bye quit", async () => {
 			hub.mark();
 			const code = await pi.close();
 			assert.equal(code, 0);
-			await hub.waitFor((f) => f.t === "bye" && f.reason === "shutdown", 5000);
+			await hub.waitFor((f) => f.t === "bye" && f.reason === "quit", 5000);
 		});
 
 		await step("the token never appears in pi output", async () => {
@@ -872,7 +872,7 @@ async function main() {
 			assert.ok(!p.records.slice(mark).some((r) => r.type === "agent_start"));
 			assert.ok(!readFileSync(sessionFile, "utf8").includes("A dialog was cancelled"));
 			await p.close();
-			await hub.waitFor((f) => f.t === "bye" && f.reason === "shutdown", 5000);
+			await hub.waitFor((f) => f.t === "bye" && f.reason === "quit", 5000);
 		});
 
 		await step("/rc unpair: confirm, POST /unpair, credentials deleted, detached", async () => {
@@ -1579,13 +1579,13 @@ async function rewindMain() {
 		hub = await startFakeHub({ codes: ["K7QF-3MXD"], features: ["rewind"] });
 		pi = startPi({ agentDir, args: ["--rc"] });
 
-		await step("rewind: auth carries caps [rewind] and no parent; a live user add carries its entry id, before the assistant's add", async () => {
+		await step("rewind: RPC auth carries the supported capabilities and no parent; a live user add carries its entry id, before the assistant's add", async () => {
 			await pi.request({ type: "get_state" });
 			// As in real sessions, pi writes a system entry before each later prompt: the prompt changes every run.
 			await pi.prompt("/rc-probe prompt-runs");
 			await pi.prompt(`/rc pair ${hub.url} k7qf-3mxd`);
 			const auth = await hub.waitFor(ofType("auth"));
-			assert.deepEqual(auth.session.caps, ["rewind"]);
+			assert.deepEqual(auth.session.caps, ["rewind", "attachment_upload", "attachment_receipts", "model_defaults"]);
 			assert.ok(!("parent" in auth.session));
 			await hub.waitFor(ofType("snapshot"));
 			hub.mark();
@@ -1735,7 +1735,7 @@ async function rewindMain() {
 			const auth = await hub.waitFor(ofType("auth"));
 			assert.equal(auth.session.id, forked.sessionId);
 			assert.deepEqual(auth.session.parent, { sessionId: oldSessionId, entryId: u2.id });
-			assert.deepEqual(auth.session.caps, ["rewind"]);
+			assert.deepEqual(auth.session.caps, ["rewind", "attachment_upload", "attachment_receipts", "model_defaults"]);
 			const snap = await hub.waitFor((f) => f.t === "snapshot" && hub.frames.indexOf(f) > hub.frames.indexOf(auth));
 			assert.deepEqual(snap.items.map((i) => i.k), ["user", "assistant"]);
 			assert.equal(snap.items[0].id, u1.id);

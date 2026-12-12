@@ -24,6 +24,8 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, getSettingsListTheme, VERSION } from "@earendil-works/pi-coding-agent";
+import * as piSdk from "@earendil-works/pi-coding-agent";
+import * as piAi from "@earendil-works/pi-ai";
 import { Container, getKeybindings, type SettingItem, SettingsList } from "@earendil-works/pi-tui";
 import { randomBytes } from "node:crypto";
 import { accessSync, existsSync, constants as fsConstants, realpathSync } from "node:fs";
@@ -60,8 +62,10 @@ import { requestPairing, requestUnpair } from "../lib/remote-control/hub-http.ts
 import { HubPinMismatchError } from "../lib/remote-control/hub-tls.ts";
 import { HubTunnelError } from "../lib/remote-control/hub-tunnel.ts";
 import { contentText, firstUserText } from "../lib/remote-control/items.ts";
+import { MODEL_DEFAULTS_CAP, modelDefaultsCommand, THINKING_LEVELS } from "../lib/remote-control/model-defaults.ts";
 import { modelRefusal, selectableModels } from "../lib/remote-control/models.ts";
 import { LiveSession } from "../lib/remote-control/live-session.ts";
+import { ATTACHMENT_CAP, AttachmentInbox, AttachmentPins, AttachmentReceipts, projectAttachments, supportsAttachments } from "../lib/remote-control/attachments.ts";
 import { PendingMessages } from "../lib/remote-control/pending-messages.ts";
 import { createSeenGate, isTerminalPresenceInput, supportsTerminalPresence } from "../lib/remote-control/presence.ts";
 import { COMPACTION_IN_PROGRESS, decideRemotePrompt, HostedPromptClient, type PromptContent, waitForQuietCompaction } from "../lib/remote-control/remote-prompt.ts";
@@ -147,7 +151,12 @@ const samePath = (a: string, b: string, platform: NodeJS.Platform): boolean => {
 		return false;
 	}
 };
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const { resolveModelScopeWithDiagnostics, SettingsManager } = piSdk;
+const { clampThinkingLevel, getSupportedThinkingLevels } = piAi;
+const supportsModelDefaults = typeof resolveModelScopeWithDiagnostics === "function" && typeof getSupportedThinkingLevels === "function" &&
+	typeof clampThinkingLevel === "function" && typeof SettingsManager?.create === "function" &&
+	typeof SettingsManager?.prototype.getProjectSettings === "function" && typeof SettingsManager.prototype.getGlobalSettings === "function" &&
+	typeof SettingsManager.prototype.setModelThinkingLevel === "function" && typeof SettingsManager.prototype.removeModelThinkingLevel === "function";
 const DEFAULT_RESERVE_TOKENS = 16384;
 const BASH_POLL_MS = 300;
 const BASH_POLL_MAX_MS = 15 * 60_000;
@@ -189,7 +198,7 @@ const unrefTimers = {
 };
 
 const SUB_COMMANDS = new Set(["sub_steer", "sub_pause", "sub_stop", "sub_resume", "sub_get", "sub_answer"]);
-const PASSIVE_COMMANDS = new Set(["get_context", "get_models", "get_commands", "shell_get", "sub_get", "versions"]);
+const PASSIVE_COMMANDS = new Set(["get_model_defaults", "get_context", "get_models", "get_commands", "shell_get", "sub_get", "versions"]);
 
 /** How long a panel tree operation may take from the request to the end of pi's own call. */
 const TREE_TIMEOUT_MS = 25_000;
@@ -301,7 +310,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 
 	// Agent activity mirrored into `state` ops.
 	const activity = new Activity();
-	const pending = new PendingMessages();
+	let inbox: AttachmentInbox | undefined;
+	const attachmentPins = new AttachmentPins();
+	let attachmentReceipts: AttachmentReceipts | undefined;
+	const pending = new PendingMessages(text => inbox ? projectAttachments(text) : undefined);
 	const prompts = new WaitingTracker();
 	const dialogs = new DialogTracker(() => {
 		if (ready()) sendState({ dialog: dialogs.state });
@@ -318,7 +330,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	let firstRunMessage = false;
 	let terminalQueue: StopQueue | undefined;
 	let clearingHostedQueue = false;
-	let stopReplay: { texts: string[]; answered: boolean } | undefined;
+	let stopReplay: { texts: string[]; answered: boolean; receipt?: string } | undefined;
+	let requestedReplay: string | undefined;
+	let reportsReplay = false;
+	let modelDefaultsEnabled = false;
 	const preparingReplay = () => !!terminalQueue || clearingHostedQueue;
 	let lastTitle: string | undefined;
 
@@ -567,14 +582,19 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	// ---------- state ----------
 	const modelInfo = (c: ExtensionContext) => {
 		const m = c.model as Any;
-		return m ? { provider: m.provider, id: m.id, name: m.name ?? m.id, contextWindow: m.contextWindow ?? null, reasoning: !!m.reasoning } : null;
+		return m ? { provider: m.provider, id: m.id, name: m.name ?? m.id, contextWindow: m.contextWindow ?? null, reasoning: !!m.reasoning,
+			...(inbox && { imageCount: m.input?.includes("image") ? m.inputLimits?.images?.maxPerMessage : 0,
+				imageBase64Bytes: m.inputLimits?.images?.resize?.maxBytes }) } : null;
 	};
 	const contextInfo = (c: ExtensionContext) => {
 		const u = c.getContextUsage();
 		return u ? { tokens: u.tokens ?? null, window: u.contextWindow, percent: round1(u.percent) } : null;
 	};
-	const titleOf = (c: ExtensionContext, pendingUserText?: string) =>
-		sessionTitle(c.sessionManager.getSessionName() ?? null, firstUserText(c.sessionManager.getBranch()) ?? pendingUserText);
+	const titleOf = (c: ExtensionContext, pendingUserText?: string) => {
+		const text = firstUserText(c.sessionManager.getBranch()) ?? pendingUserText;
+		const projected = inbox && text?.includes("Attached file: ") ? projectAttachments(text) : undefined;
+		return sessionTitle(c.sessionManager.getSessionName() ?? null, projected ? projected.text || projected.files[0]?.header.name : text);
+	};
 	const sessionState = (c: ExtensionContext) => {
 		lastTitle = titleOf(c);
 		return {
@@ -614,7 +634,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		};
 	}
 
-	function replayQueue(c: ExtensionContext, queue: StopQueue | undefined) {
+	function replayQueue(c: ExtensionContext, queue: StopQueue | undefined, receipt?: string) {
 		if (!queue || disposed) return;
 		const { texts, images, imagesOmitted } = queue;
 		if (imagesOmitted) {
@@ -630,7 +650,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (maxImages !== undefined && images.length > maxImages) {
 			return waitingNotSent(c, texts, `The selected model's per-message image limit is ${maxImages}; ${images.length} were waiting.`);
 		}
-		stopReplay = { texts, answered: false };
+		stopReplay = { texts, answered: false, receipt };
 		// Pi's queue already contains expanded text; send it literally.
 		try { pi.sendUserMessage(content); }
 		catch { stopReplay = undefined; waitingNotSent(c, texts); }
@@ -695,7 +715,9 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				// §16.1. `auth` goes out before `ready` names the hub's features, so this is always sent; a hub without
 				// `rewind` keeps only the session keys it knows.
 				caps: ["rewind", ...(supportsMove(c) ? ["move"] : []), ...(supportsTerminalControls(c) ? ["detach", "end"] : []),
-					...(unwrapTerminalDialogs || hostedDialogs ? ["dialogs"] : [])],
+					...(unwrapTerminalDialogs || hostedDialogs ? ["dialogs"] : []),
+					...(supportsAttachments(getAgentDir(), platform) ? [ATTACHMENT_CAP, "attachment_receipts"] : []),
+					...(supportsModelDefaults && typeof c.isProjectTrusted === "function" ? [MODEL_DEFAULTS_CAP] : [])],
 				...originField(c),
 			},
 			// The bounded pending list and a dialog can exceed auth's 64 KiB cap. Send them only after ready.
@@ -773,7 +795,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				if (name) hubName = name;
 				viewers = Math.max(0, Number(msg.viewers) || 0);
 				connectedAt = Date.now();
-				transcript.negotiateFiles(msg.features, fileStore, ctx && { deviceId: cfg.deviceId, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd });
+				reportsReplay = Array.isArray(msg.features) && msg.features.includes("stop_replay");
+				modelDefaultsEnabled = supportsModelDefaults && Array.isArray(msg.features) && msg.features.includes(MODEL_DEFAULTS_CAP);
+				if (ctx && Array.isArray(msg.features) && msg.features.includes(ATTACHMENT_CAP) && supportsAttachments(getAgentDir(), platform)) {
+					inbox = new AttachmentInbox(getAgentDir(), ctx.sessionManager.getSessionId(), Date.now, () => attachmentPins.paths([
+						...pending.entries().map(entry => entry.text), ...terminalQueue?.texts ?? [], ...stopReplay?.texts ?? [],
+					]), attachmentReceipts);
+				}
+				transcript.negotiateFiles(msg.features, fileStore, ctx && { deviceId: cfg.deviceId, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }, inbox);
 				sendSnapshot();
 				if (ctx && supportsTerminalPresence(ctx.mode, msg.features)) {
 					unsubscribePresence = ctx.ui.onTerminalInput((data) => {
@@ -807,6 +836,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 				}
 				if (c.stopped) stopPairingPoll();
 				if (s !== "connected") {
+					inbox?.close();
+					inbox = undefined;
 					transcript.negotiateFiles(undefined);
 					connectedAt = undefined;
 					stopPresence();
@@ -835,6 +866,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		stopPairingPoll();
 		cancelQueuedTree();
 		stopPresence();
+		inbox?.close();
+		inbox = undefined;
 		transcript.stop();
 		subagents?.stop();
 		shells.stop();
@@ -862,13 +895,14 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		return {};
 	};
 
-	function sendPanelPrompt(content: PromptContent, options?: Parameters<ExtensionAPI["sendUserMessage"]>[1]): void | Promise<void> {
+	function sendPanelPrompt(content: PromptContent, options?: Parameters<ExtensionAPI["sendUserMessage"]>[1], beforeDispatch?: () => void, onDiscard?: () => void): void | Promise<void> {
 		// Wait for admission, not Pi's eventual preflight disposition. Older daemons don't advertise this route.
-		if (hostedPrompt?.supported) return hostedPrompt.submit(content, options?.deliverAs);
+		if (hostedPrompt?.supported) return hostedPrompt.submit(content, options?.deliverAs, beforeDispatch, onDiscard);
+		beforeDispatch?.();
 		pi.sendUserMessage(content, options);
 	}
 
-	async function remotePrompt(c: ExtensionContext, cmd: Any): Promise<object> {
+	async function remotePrompt(c: ExtensionContext, cmd: Any, beforeDispatch?: () => void, onDiscard?: () => void): Promise<object> {
 		const ownerPrompt = () => pi.events.emit("remote-control:owner-prompt", { sessionId: c.sessionManager.getSessionId() });
 		const decide = (current: ExtensionContext, quiet: boolean) => decideRemotePrompt({
 			cmd: cmd ?? {},
@@ -896,8 +930,9 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			case "error":
 				throw new Error(d.error);
 			case "send":
+				beforeDispatch?.();
 				if (!attempt) ownerPrompt();
-				await sendPanelPrompt(d.content, d.options);
+				await sendPanelPrompt(d.content, d.options, beforeDispatch, onDiscard);
 				return {};
 		}
 	}
@@ -924,11 +959,12 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 
 	const selectable = (c: ExtensionContext) => selectableModels<Any>(c.scopedModels as Any, () => c.modelRegistry.getAvailable());
 
+	const listedModels = (c: ExtensionContext) => selectable(c).list.filter(m => !m.type || m.type === "chat");
+
 	function modelList(c: ExtensionContext) {
 		const cur = c.model;
 		return {
-			models: selectable(c)
-				.list.filter((m) => !m.type || m.type === "chat")
+			models: listedModels(c)
 				.map((m) => ({
 					provider: m.provider,
 					id: m.id,
@@ -940,6 +976,19 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			thinkingLevels: THINKING_LEVELS,
 			thinking: pi.getThinkingLevel(),
 		};
+	}
+
+	function modelDefaults(c: ExtensionContext, cmd: Any) {
+		return modelDefaultsCommand(cmd, {
+			openSettings: () => SettingsManager.create(c.cwd, getAgentDir(), { projectTrusted: c.isProjectTrusted() }),
+			announced: () => listedModels(c),
+			available: () => c.modelRegistry.getAvailable(),
+			// Pi's resolver only reads getAvailable; use the same chat catalogue snapshot as this command.
+			resolveScope: async (patterns, available) => (await resolveModelScopeWithDiagnostics(patterns,
+				{ getAvailable: () => available } as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1])).scopedModels,
+			thinkingLevels: getSupportedThinkingLevels,
+			clampThinking: clampThinkingLevel,
+		});
 	}
 
 	async function setModel(c: ExtensionContext, cmd: Any): Promise<object> {
@@ -1080,7 +1129,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		if (!check.ok) throw new Error(check.error);
 		const sm = c.sessionManager;
 		if (req.op === "fork") {
-			req.fork!.reply = messageReply(check.entry.message);
+			req.fork!.reply = messageReply(check.entry.message, undefined, !!inbox);
 			return forkTree(req, c, "before");
 		}
 		const move = req.op === "rewind" ? rewindMove(check.entry, sm.getLeafId()) : navigateMove(check.target!);
@@ -1091,7 +1140,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			snapshotOwed = true;
 			throw new Error(REWIND_ERRORS.landedElsewhere);
 		}
-		return move.replyFrom ? messageReply(move.replyFrom.message) : {};
+		return move.replyFrom ? messageReply(move.replyFrom.message, undefined, !!inbox) : {};
 	}
 
 	async function forkTree(req: TreeRequest, c: ExtensionCommandContext, position: "at" | "before"): Promise<typeof REPLIED> {
@@ -1123,6 +1172,10 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	async function runCmd(cmd: Any, via: CmdOrigin): Promise<object | typeof REPLIED> {
 		const c = ctx;
 		if (!c || disposed) throw new Error("session is closing");
+		if (cmd?.t === "attachment_cancel") { await inbox?.cancel(cmd.upload); return {}; }
+		if (cmd?.t === "attachment_receipt" && via.conn === conn) {
+			return (inbox && attachmentReceipts?.answer(cmd.upload, cmd.receipt)) ?? { state: "unavailable" };
+		}
 		if (releaseGate?.idle) throw new Error("busy");
 		// Passive transfers and dialog answers can finish while this session is waiting to Move or End.
 		if (cmd?.t === "file_stat") return transcript.statFile(cmd);
@@ -1168,11 +1221,45 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			case "shell_stop":
 			case "shell_background":
 				return shells.command(c.sessionManager, cmd);
+			case "attachment_begin":
+			case "attachment_chunk":
+			case "attachment_send": {
+				const store = inbox;
+				if (!store || via.conn !== conn) throw new Error("Attachment uploads are not available on this connection.");
+				try {
+					if (cmd.t === "attachment_begin") return await store.begin(cmd.upload, cmd.files, cmd.receipt);
+					else if (cmd.t === "attachment_chunk") await store.chunk(cmd.upload, cmd.index, cmd.offset, cmd.b64);
+					else {
+						if (treeOp) throw new Error(REWIND_ERRORS.stillWorking);
+						await store.send(cmd.upload, cmd, async (text, check) => {
+							const references = text.slice(cmd.text.length);
+							try {
+								await remotePrompt(c, { text, images: cmd.images, mode: cmd.mode }, () => {
+									check();
+									if (treeOp || via.conn !== conn || ctx?.sessionManager !== c.sessionManager) throw new Error("session is closing");
+									checkHandoffAdmission();
+									attachmentPins.dispatching(references);
+								}, () => {
+									// Pi's input event has no RPC id. Leave any shadow waiter pinned.
+									attachmentPins.refused(references);
+								});
+							} catch (error) { attachmentPins.refused(references); throw error; }
+						});
+					}
+				} catch (error) {
+					await store.cancel(cmd.upload);
+					throw error;
+				}
+				return {};
+			}
 			case "prompt":
 				// §16.2: no prompt from the panel while a tree operation has not finished.
 				if (treeOp) throw new Error(REWIND_ERRORS.stillWorking);
 				return remotePrompt(c, cmd);
 			case "abort": {
+				if (reportsReplay && via.conn === conn && typeof cmd.replay === "string" && /^[0-9a-f]{32}$/.test(cmd.replay) && !c.isIdle() && !activity.compacting && c.hasPendingMessages()) {
+					requestedReplay ??= cmd.replay;
+				}
 				const finish = c.mode === "tui" && !c.isIdle() && !activity.compacting && c.hasPendingMessages() ? snapshotTerminalStop(c) : undefined;
 				c.abort();
 				finish?.();
@@ -1180,6 +1267,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			}
 			case "compact":
 				return compact(c, typeof cmd.instructions === "string" ? cmd.instructions : undefined);
+			case "get_model_defaults":
+			case "set_default_model":
+			case "set_default_thinking":
+				if (!modelDefaultsEnabled || via.conn !== conn || typeof c.isProjectTrusted !== "function") throw new Error("not_available");
+				return modelDefaults(c, cmd);
 			case "set_model":
 				return setModel(c, cmd);
 			case "set_thinking":
@@ -1228,6 +1320,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 	// ---------- pi events → ops (§8.5) ----------
 	pi.on("session_start", async (e, c) => {
 		ctx = c;
+		attachmentReceipts = AttachmentReceipts.forSession(c.sessionManager.getSessionId(), e.reason === "reload");
 		disposed = false;
 		if (supportsTerminalControls(c) || (hosted && c.mode === "rpc")) {
 			unwrapNotices?.();
@@ -1402,9 +1495,11 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 
 	pi.on("session_shutdown", async (e, c) => {
 		if (disposed) return;
+		if (e.reason === "reload") attachmentReceipts?.preserveForReload(c.sessionManager.getSessionId());
 		const cn = conn;
 		conn = undefined;
-		const bye = releaseGate?.committed ? (sessionFileExists(c.sessionManager.getSessionFile()) ? "idle" : "off") : "shutdown";
+		const bye = releaseGate?.committed ? (sessionFileExists(c.sessionManager.getSessionFile()) ? "idle" : "off")
+			: e.reason === "quit" ? "quit" : "shutdown";
 		clearInterval(holdPoll);
 		holdPoll = undefined;
 		hostedPrompt?.close();
@@ -1435,6 +1530,8 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const closeLive = live?.close();
 		live = undefined;
 		stopPresence();
+		inbox?.close();
+		inbox = undefined;
 		transcript.stop();
 		subagents?.endSession();
 		shells.stop();
@@ -1508,6 +1605,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		lastSettledAt = Date.now();
 		const queue = pending.reconcile(c.hasPendingMessages());
 		const fields = activity.agentSettled();
+		attachmentPins.settled();
 		transcript.settled();
 		scanAppended();
 		// §8.5: the settled state always carries `queued`.
@@ -1519,19 +1617,21 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 			stopReplay = undefined;
 		}
 		const terminal = terminalQueue;
+		const replayReceipt = requestedReplay;
+		requestedReplay = undefined;
 		terminalQueue = undefined;
 		if (!e.aborted) {
 			if (terminal) waitingNotSent(c, terminal.texts);
 			return;
 		}
-		if (terminal) replayQueue(c, terminal);
+		if (terminal) replayQueue(c, terminal, replayReceipt);
 		else if (hosted && c.mode === "rpc" && c.hasPendingMessages()) {
 			clearingHostedQueue = true;
 			try {
 				const cleared = await takeHostedQueue(() => clearHostedQueue(process), pending.entries(), texts => waitingNotSent(c, texts));
 				if (disposed) return;
 				sendState(pending.reconcile(c.hasPendingMessages()));
-				replayQueue(c, cleared);
+				replayQueue(c, cleared, replayReceipt);
 			} finally {
 				clearingHostedQueue = false;
 				reportHolds();
@@ -1601,6 +1701,7 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const command = e.streamingBehavior && e.text.startsWith("/") ? piCommandName(e.text) : undefined;
 		const source = command && pi.getCommands().find(info => info.name === command)?.source;
 		sendState(pending.input(e.text, e.streamingBehavior, e.images, source === "skill" || source === "prompt" ? source : undefined));
+		if (e.streamingBehavior) attachmentPins.queued(e.text);
 	});
 
 	pi.on("message_start", (e, c) => {
@@ -1610,7 +1711,15 @@ export default function (pi: ExtensionAPI, platform = process.platform) {
 		const startingUserPrompt = firstRunMessage && m.role === "user";
 		if (m.role !== "system") firstRunMessage = false;
 		if (m.role === "assistant") transcript.messageStart(m);
-		else if (m.role === "user") sendState(pending.delivered(contentText(m.content), c.hasPendingMessages(), startingUserPrompt));
+		else if (m.role === "user") {
+			const text = contentText(m.content);
+			attachmentPins.delivered(text);
+			if (reportsReplay && stopReplay?.receipt && stopReplay.texts.join("\n\n") === text) {
+				send({ t: "replayed", replay: stopReplay.receipt });
+				stopReplay.receipt = undefined;
+			}
+			sendState(pending.delivered(text, c.hasPendingMessages(), startingUserPrompt));
+		}
 	});
 
 	pi.on("message_update", (e, c) => {

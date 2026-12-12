@@ -25,6 +25,7 @@ import { clipDelta, realTimers, StreamBuffer, type Timers, ToolOutThrottle } fro
 import { ImageDecodeCache } from "./stored-images.ts";
 import { subagentToolRunId } from "./subagent-links.ts";
 import { type FileToolExecution, fitToolFileItem, isFileToolName, toolFileFields, ToolFiles, type ToolFileBranchCursor, type ToolFileScope, type ToolFilesProjection } from "./tool-files.ts";
+import { MessageAttachments, type AttachmentInbox } from "./attachments.ts";
 import { UserFiles } from "./user-files.ts";
 
 type Any = any;
@@ -115,6 +116,7 @@ export class Transcript {
 	liveFiles = new Map<string, SentFile>();
 	announcedFiles?: Map<string, number>;
 	private userFiles?: UserFiles;
+	private attachments?: MessageAttachments;
 	private toolFiles?: ToolFiles;
 	private imageCache?: ImageDecodeCache;
 	private fileGeneration = 0;
@@ -202,16 +204,21 @@ export class Transcript {
 		if (entry?.alt) item.alt = entry.alt;
 		// A local id would change in the resync, so announce images only once pi has given the entry its id.
 		const projected = entry && userFiles?.project([item], branch);
-		if (this.opts.send({ t: "add", item }) && projected) userFiles?.announce([item], projected);
+		const attachments = entry ? this.attachments?.project(item) : undefined;
+		if (this.opts.send({ t: "add", item })) {
+			if (projected) userFiles?.announce([item], projected);
+			if (entry && attachments) this.attachments?.announce(entry.id, attachments);
+		}
 		for (const op of held.queue) {
 			if (typeof op === "function") op();
 			else this.opts.send(op);
 		}
 	}
 
-	negotiateFiles(features: unknown, allowSentFiles = true, scope?: ToolFileScope): void {
+	negotiateFiles(features: unknown, allowSentFiles = true, scope?: ToolFileScope, inbox?: AttachmentInbox): void {
 		const names = Array.isArray(features) ? features : [];
 		this.fileGeneration++;
+		this.attachments = inbox ? new MessageAttachments(inbox, () => this.opts.branch?.() ?? []) : undefined;
 		this.announcedFiles = allowSentFiles && names.includes("files") ? new Map() : undefined;
 		this.imageCache?.clear();
 		const userFiles = names.includes("user_files"), toolScope = names.includes("tool_files") ? scope : undefined;
@@ -233,6 +240,10 @@ export class Transcript {
 		const id = cmd.file;
 		const prefix = typeof id === "string" ? id[0] : undefined;
 		const toolFiles = this.toolFiles;
+		if (prefix === "a") {
+			if (!this.attachments) throw new Error("gone");
+			return this.attachments.read(cmd);
+		}
 		if (prefix === "m") {
 			if (!this.userFiles) throw new Error("bad_request");
 			return this.userFiles.read(() => this.opts.branch?.() ?? [], cmd);
@@ -272,6 +283,7 @@ export class Transcript {
 	/** Tree navigation must not overlay a completion from the branch we just left. */
 	branchChanged(): void {
 		this.toolFiles?.branchChanged();
+		this.attachments?.clear();
 		this.liveFiles.clear();
 		this.pendingFileExecutions.clear();
 		if (this.announcedFiles) this.announcedFiles = new Map();
@@ -497,17 +509,18 @@ export class Transcript {
 			this.lastPartialSet = this.timers.now();
 		}
 		const projected = this.userFiles?.project(snap.items, branch);
+		const attachments = this.attachments && new Map(snap.items.map(item => [item.id, this.attachments!.project(item)]));
 		if (toolFiles) for (const item of snap.items) fitToolFileItem(item);
 		const reserved = toolFiles ? Buffer.byteLength(JSON.stringify(toolFiles.catalog)) + ',"toolFiles":'.length : 0;
 		const fitted = fitSnapshot(snap, SNAPSHOT_MAX_BYTES - reserved);
-		return { snap: toolFiles ? { ...fitted, toolFiles: toolFiles.catalog } : fitted, projected, toolFiles };
+		return { snap: toolFiles ? { ...fitted, toolFiles: toolFiles.catalog } : fitted, projected, toolFiles, attachments };
 	}
 
 	/** `alts`: `alt` of the user entries that have other versions (§16.1). */
 	sendSnapshot(branch: Any[], alts?: Map<string, number>): void {
 		this.whenSent(() => {
 			const userFiles = this.userFiles;
-			const { snap, projected, toolFiles } = this.buildSnapshot(branch, alts);
+			const { snap, projected, toolFiles, attachments } = this.buildSnapshot(branch, alts);
 			if (!this.opts.send({ t: "snapshot", ...snap })) return;
 			if (this.announcedFiles) {
 				const files = new Map<string, number>();
@@ -515,6 +528,10 @@ export class Transcript {
 				this.announcedFiles = files;
 			}
 			if (projected) userFiles?.announce(snap.items, projected, true);
+			if (attachments && this.attachments) {
+				this.attachments.clear();
+				for (const item of snap.items) this.attachments.announce(item.id, attachments.get(item.id) ?? []);
+			}
 			if (toolFiles && this.toolFiles) {
 				this.toolFiles.replaceRows();
 				for (const item of snap.items) if (item.k === "assistant" && Array.isArray(item.blocks)) {

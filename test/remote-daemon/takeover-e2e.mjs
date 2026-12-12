@@ -144,7 +144,7 @@ test('real Pi takeover: folders, start, resume, interrupted markers, release, bo
 	const held = await waitOpen(socket, { mode: 'rpc', pid: holder.p.pid });
 	assert.equal(held.file, file);
 	const manualAgent = await hub.peer('/agent', sessionId);
-	assert.deepEqual(manualAgent.auth.session.caps, ['rewind', 'dialogs']);
+	assert.deepEqual(manualAgent.auth.session.caps, ['rewind', 'dialogs', 'attachment_upload', 'attachment_receipts', 'model_defaults']);
 	for (const t of ['detach', 'end']) assert.equal((await manualAgent.cmd({ t })).error, 'not_available');
 	assert.equal((await d.cmd(resume)).error, 'in_use');
 	const gateFrames = [];
@@ -207,7 +207,7 @@ test('real Pi takeover: folders, start, resume, interrupted markers, release, bo
 	tui = launch('python3', [join(repo, 'test/remote-control/tui-pty.py'), 'pi', '--no-approve', '--tui-mode', 'regular', '--rc', '--session', file], { cwd, env });
 	const terminal = await hub.peer('/agent', sessionId);
 	assert.equal(terminal.auth.session.mode, 'tui');
-	assert.deepEqual(terminal.auth.session.caps, ['rewind', 'move', 'detach', 'end', 'dialogs']);
+	assert.deepEqual(terminal.auth.session.caps, ['rewind', 'move', 'detach', 'end', 'dialogs', 'attachment_upload', 'attachment_receipts', 'model_defaults']);
 	const terminalLive = await waitOpen(socket, { mode: 'tui' });
 	const mark = terminal.frames.length;
 	terminal.send({ t: 'cmd', reqId: 'move', cmd: { t: 'move' } });
@@ -354,7 +354,7 @@ test('real Pi takeover: folders, start, resume, interrupted markers, release, bo
 	await until(() => ending.closed, 'ended terminal disconnected');
 	assert.deepEqual(ending.frames.slice(endMark).filter(f => f.reqId === 'end' || f.t === 'end_state' || f.t === 'bye'), [
 		{ t: 'reply', reqId: 'end', ok: true, data: {} },
-		{ t: 'bye', reason: 'shutdown' }
+		{ t: 'bye', reason: 'quit' }
 	]);
 	assert.match(tui.output().slice(beforeEnd), /\r?\nEnded from Pi Remote\.\r?\n/);
 	assert.equal((await probeSocket(socket)).open, false);

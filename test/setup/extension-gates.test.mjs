@@ -248,7 +248,7 @@ function win32Session(t, entries, configure = () => {}) {
 	t.after(() => api.handlers.get("session_shutdown")({}, ctx));
 	assert.ok(wire.socket);
 	wire.socket.onopen();
-	wire.socket.receive({ t: "ready", features: ["files", "shells", "subagents"], viewers: 1 });
+	wire.socket.receive({ t: "ready", features: ["files", "shells", "subagents", "attachment_upload"], viewers: 1 });
 	return { ...api, ctx, ...wire };
 }
 
@@ -269,12 +269,14 @@ test("remote-control on win32 attaches and snapshots but registers no send_file 
 		["files", { t: "file_read", file: file.id, offset: 0, length: 1 }],
 		["shells", { t: "shell_get", job: "s1" }],
 		["subs", { t: "sub_get", id: "fixture" }],
+		["attachment", { t: "attachment_begin", upload: `u${"0".repeat(32)}`, files: [{ name: "fixture.txt", size: 0 }] }],
 	]) socket.receive({ t: "cmd", reqId, cmd });
 	await new Promise(setImmediate);
 	assert.deepEqual(Object.fromEntries(outbound.filter((f) => f.t === "reply").map(({ reqId, ok, error }) => [reqId, { ok, error }])), {
 		files: { ok: false, error: "bad_request" },
 		shells: { ok: false, error: "Shells are not available in this session" },
 		subs: { ok: false, error: "Subagents are not available in this session" },
+		attachment: { ok: false, error: "Attachment uploads are not available on this connection." },
 	});
 	assert.ok(outbound.every((f) => !["shells", "subs"].includes(f.t)));
 });

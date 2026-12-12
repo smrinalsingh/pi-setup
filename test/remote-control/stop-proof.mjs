@@ -12,6 +12,7 @@ import { saveConfig } from "../../lib/remote-control/config.ts";
 import { HostedChild, hostedEnv } from "../../lib/remote-daemon/child.mjs";
 import { startFakeHub } from "./fake-hub.mjs";
 
+const stopToken = "b".repeat(32);
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const image = { data: png, mimeType: "image/png" };
 const replayText = "steer image\n\nsteer second\n\nfollow last";
@@ -58,13 +59,14 @@ async function fixture(t, { attach = false, rejectReplay = false, maxPerMessage 
 	let hub;
 	if (attach) {
 		const deviceId = "d_0123456789ab", token = "loopback-test-token";
-		hub = await startFakeHub({ devices: new Map([[deviceId, { token }]]) });
+		hub = await startFakeHub({ devices: new Map([[deviceId, { token }]]), features: ["shells", "files", "stop_replay", "model_defaults"] });
 		t.after(() => hub.stop());
 		saveConfig(join(dir, "remote-control.json"), { version: 1, hubUrl: hub.url, deviceId, token, autoEnable: false });
 	}
 	writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { loopback: {
 		baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "fixture-only",
-		models: [{ id: "local", input: ["text", "image"], inputLimits: maxPerMessage ? { images: { maxPerMessage } } : undefined }],
+		models: [{ id: "local", input: ["text", "image"], inputLimits: maxPerMessage ? { images: { maxPerMessage } } : undefined },
+			{ id: "alternative", reasoning: true }],
 	} } }));
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "loopback", defaultModel: "local", steeringMode: "one-at-a-time",
 		quietStartup: true, extensions: [probe, extension] }));
@@ -117,7 +119,8 @@ test("real hosted RPC: panel Stop sends one native user message with the expande
 			{ mode: "steer", text: "/pending-image", images: 1 }, { mode: "steer", text: "steer second", images: 0 }, { mode: "followUp", text: "follow last", images: 0 },
 		]);
 		f.hub.mark();
-		await cmd({ t: "abort" });
+		await cmd({ t: "abort", replay: stopToken });
+		await f.hub.waitFor(frame => frame.t === "replayed" && frame.replay === stopToken);
 		await f.hub.waitFor(frame => frame.t === "state" && frame.queued === 0 && frame.pending?.length === 0);
 		await until(() => f.events().filter(e => e.settled).length === 2, "old run and replay settle");
 		await assertReplay(f);
@@ -176,9 +179,18 @@ async function terminalStop(t, attach) {
 	const key = data => child.stdin.write(data);
 	try {
 		await until(() => output.length > 0 && f.events().some(e => e.session), "TUI ready");
-		if (attach) await f.hub.waitFor(frame => frame.t === "snapshot");
+		if (attach) {
+			await f.hub.waitFor(frame => frame.t === "snapshot");
+			const saved = await f.hub.cmd({ t: "set_default_model", provider: "loopback", id: "alternative" });
+			assert.equal(saved.ok, true, saved.error);
+			assert.equal(saved.data.model.id, "alternative");
+			const think = await f.hub.cmd({ t: "set_default_thinking", provider: "loopback", id: "alternative", level: "low" });
+			assert.equal(think.ok, true, think.error);
+			assert.equal(think.data.thinking, "low");
+		}
 		key("hold\r");
 		await until(() => f.requests[0], "first provider request");
+		assert.equal(f.requests[0].model, "local", "saved default did not switch the TUI session");
 		key("take this back\r");
 		await until(() => output.includes("Steering: take this back"), "queued for dequeue");
 		f.hub?.mark();
@@ -193,8 +205,10 @@ async function terminalStop(t, attach) {
 		await until(() => output.includes("Follow-up: follow last"), "follow-up queued");
 		key("draft remains as typed");
 		await until(() => output.includes("draft remains as typed"), "draft rendered");
-		if (attach) assert.equal((await f.hub.cmd({ t: "abort" })).ok, true);
-		else key("\x1b");
+		if (attach) {
+			assert.equal((await f.hub.cmd({ t: "abort", replay: stopToken })).ok, true);
+			await f.hub.waitFor(frame => frame.t === "replayed" && frame.replay === stopToken);
+		} else key("\x1b");
 		const settled = await until(() => f.events().filter(e => e.settled)[1], "Stop and replay settle");
 		await assertReplay(f, attach ? `${firstTemplate}\n\n${secondTemplate}\n\nfollow last` : replayText);
 		assert.equal(settled.editor, "draft remains as typed");
@@ -245,8 +259,9 @@ test("real hosted RPC: a large pending queue fits post-ready state, stays out of
 		const bytes = Buffer.byteLength(JSON.stringify(state));
 		assert.ok(bytes > 64 * 1024 && bytes < 8 * 1024 * 1024);
 
-		assert.equal((await f.hub.cmd({ t: "abort" })).ok, true);
+		assert.equal((await f.hub.cmd({ t: "abort", replay: stopToken })).ok, true);
 		const failure = await f.hub.waitFor(frame => frame.t === "add" && frame.item.title === "Waiting messages not sent");
+		assert.equal(f.hub.frames.some(frame => frame.t === "replayed"), false);
 		assert.match(failure.item.text, /^The selected model's per-message image limit is 1; 2 were waiting\.\n\n0: /);
 		assert.equal(f.requests.length, 1);
 	} finally { await child.stop(); }

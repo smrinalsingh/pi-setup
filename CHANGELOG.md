@@ -3,6 +3,13 @@
 Pi shows entries newer than the last-seen version after `pi update --extensions`.
 Bump `version` in package.json with every change you want announced.
 
+## [0.21.0] - 2026-12-12
+
+Pi Remote (needs add-on 0.19.0):
+- Attach files of up to 25 MiB from the panel. Pi gets their paths in a private session inbox, and the message shows clickable cards. Supported images still go into the message as images.
+- A send whose reply was lost is checked with pi before it can be sent again, so a retry cannot deliver it twice.
+- Star a model or a thinking level in the panel's model picker to make it the default for new sessions on that machine. The current session is not changed.
+
 ## [0.20.0] - 2026-12-11
 
 Pi Remote (needs add-on 0.16.0; run `pi-rc restart` after updating):

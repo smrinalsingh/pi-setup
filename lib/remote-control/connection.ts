@@ -25,7 +25,7 @@ const FATAL_TEXT: Record<number, string> = {
 };
 
 type Msg = { t?: string; [key: string]: unknown };
-export type ByeReason = "off" | "shutdown" | "detach" | "idle";
+export type ByeReason = "off" | "shutdown" | "detach" | "idle" | "quit";
 type HubSocket = Pick<WebSocket, "readyState" | "onopen" | "onmessage" | "onclose" | "addEventListener" | "send" | "close"> & {
 	pinError?: HubPinMismatchError;
 	tunnelError?: HubTunnelError;

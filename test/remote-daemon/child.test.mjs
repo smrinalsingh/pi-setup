@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { HostedPromptClient } from '../../lib/remote-control/remote-prompt.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,7 +50,7 @@ function promptChild(idleNow) {
 	const child = Object.assign(Object.create(HostedChild.prototype), {
 		promptQueries: 0,
 		promptAdmissions: new Map(),
-		pendingPrompts: new Map(),
+		pendingPrompts: new Map(), latePromptDispositions: new Map(),
 		inputQueue: [], controlBytes: 0, promptBytes: 0,
 		activity: new Activity(Date.now, idleNow),
 		proc: { stdin: { write: (line, done) => writes.push({ line, done }) } },
@@ -88,6 +90,57 @@ test('HostedChild matches prompt dispositions and transfers a dispatched hold to
 	child.record({ type: 'agent_start' });
 	assert.deepEqual([...child.pendingPrompts.keys()], ['host-prompt-6'], 'the daemon-buffered prompt is not released');
 	assert.equal(child.activity.busy, true);
+	child.clearInput();
+});
+
+test('HostedChild can report a handled attachment after its idle hold expired', () => {
+	let elapsed = 0;
+	const { child, writes, submit } = promptChild(() => elapsed);
+	const dispositions = [];
+	Object.assign(child.proc, { connected: true, send: frame => dispositions.push(frame) });
+	child.activity.reportHolds({ busy: false, dialog: false, shells: 0, subagents: 0, idleCompact: null });
+	submit({ message: 'slow input hook', observeDisposition: true });
+	const { line, done } = writes.shift();
+	done();
+	assert.equal(child.releaseBusy(), true);
+	elapsed += 120_000;
+	assert.equal(child.releaseBusy(), false);
+	assert.deepEqual(dispositions, [], 'idle accounting cannot dispose of pins');
+	child.record({ type: 'response', command: 'prompt', id: JSON.parse(line).id, success: true, data: { disposition: 'handled' } });
+	assert.deepEqual(dispositions, [{ t: 'hosted-prompt', op: 'disposition', id: 1, error: 'discarded' }]);
+	child.clearInput();
+});
+
+test('HostedChild does not correlate old prompt dispositions to reused ids after hello', () => {
+	let elapsed = 0;
+	const { child, writes, submit } = promptChild(() => elapsed);
+	const responses = [];
+	Object.assign(child.proc, { connected: true, send: frame => responses.push(frame) });
+	child.activity.reportHolds({ busy: false, dialog: false, shells: 0, subagents: 0, idleCompact: null });
+	const dispatchedId = () => {
+		const { line, done } = writes.shift();
+		done();
+		return JSON.parse(line).id;
+	};
+	submit({ message: 'old timed-out upload', observeDisposition: true });
+	const late = dispatchedId();
+	elapsed += 120_000;
+	assert.equal(child.releaseBusy(), false);
+	submit({ message: 'old upload with its hold intact', observeDisposition: true });
+	const pending = dispatchedId();
+
+	child.promptMessage({ op: 'hello' });
+	child.promptMessage({ op: 'submit', id: 1, message: 'new upload reuses IPC id 1', observeDisposition: true });
+	child.promptMessage({ op: 'dispatch', id: 1 });
+	const current = dispatchedId();
+	assert.deepEqual(responses.splice(0).map(frame => frame.op), ['ready', 'reply']);
+	assert.ok(child.pendingPrompts.has(pending), 'hello leaves idle accounting intact');
+	const handled = id => child.record({ type: 'response', command: 'prompt', id, success: true, data: { disposition: 'handled' } });
+	handled(late);
+	handled(pending);
+	assert.deepEqual(responses, [], 'neither old disposition is sent to the new client');
+	handled(current);
+	assert.deepEqual(responses, [{ t: 'hosted-prompt', op: 'disposition', id: 1, error: 'discarded' }]);
 	child.clearInput();
 });
 
@@ -277,4 +330,59 @@ input.on('line', line => {
 		if (child.proc.connected) child.proc.send({ resume: true }, () => {});
 		await child.stop();
 	}
+});
+
+test('a cancelled attachment after reservation discards the daemon prompt before dispatch', async () => {
+	const { child, writes } = promptChild();
+	const channel = new EventEmitter();
+	const fromDaemon = [];
+	child.proc.connected = channel.connected = true;
+	child.proc.send = message => fromDaemon.push(message);
+	channel.send = (message, sent) => { child.promptMessage(message); sent(); return true; };
+	const client = new HostedPromptClient(channel);
+	const hello = client.connect();
+	channel.emit('message', fromDaemon.shift());
+	await hello;
+	let cancelled = false;
+	const sent = client.submit('Read this\nAttached file: /inbox/file.txt (text/plain, 1 bytes)', 'followUp', () => {
+		if (cancelled) throw new Error('upload cancelled');
+	});
+	assert.equal(child.promptAdmissions.size, 1);
+	assert.ok(child.promptBytes > 0);
+	assert.equal(writes.length, 0);
+	cancelled = true; // the hub cancelled while its local daemon's reservation reply was in flight
+	channel.emit('message', fromDaemon.shift());
+	await assert.rejects(sent, /upload cancelled/);
+	assert.equal(child.promptAdmissions.size, 0);
+	assert.equal(child.pendingPrompts.size, 0);
+	assert.equal(child.promptBytes, 0);
+	assert.equal(writes.length, 0);
+	assert.equal(client.admitting, false);
+	client.close();
+});
+
+test('definitive hosted input dispositions retire attachment pins but starting or queueing does not', async () => {
+	const { child, writes } = promptChild();
+	const channel = new EventEmitter();
+	const fromDaemon = [];
+	child.proc.connected = channel.connected = true;
+	child.proc.send = msg => fromDaemon.push(msg);
+	channel.send = (msg, sent) => { child.promptMessage(msg); sent(); return true; };
+	const client = new HostedPromptClient(channel);
+	const boot = client.connect();
+	channel.emit('message', fromDaemon.shift());
+	await boot;
+	for (const disposition of ['started', 'queued', 'handled', 'failed']) {
+		let pinned = true;
+		const admitted = client.submit('Attachment', undefined, undefined, () => { pinned = false; });
+		channel.emit('message', fromDaemon.shift());
+		await admitted;
+		const { line, done } = writes.shift();
+		done();
+		assert.equal(pinned, true);
+		child.record({ type: 'response', command: 'prompt', id: JSON.parse(line).id, success: disposition !== 'failed', data: { disposition } });
+		channel.emit('message', fromDaemon.shift());
+		assert.equal(pinned, disposition === 'started' || disposition === 'queued');
+	}
+	client.close();
 });

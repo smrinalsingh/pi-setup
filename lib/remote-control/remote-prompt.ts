@@ -11,7 +11,8 @@ type PromptChannel = Pick<NodeJS.Process, "connected" | "send" | "on" | "off">;
 export class HostedPromptClient {
 	supported = false;
 	private nextId = 0;
-	private pending = new Map<number, (error?: string) => void>();
+	private pending = new Map<number, { finish: (error?: Error) => void; beforeDispatch?: () => void; onDiscard?: () => void }>();
+	private discards = new Map<number, () => void>();
 	private finishHello?: () => void;
 
 	private channel: PromptChannel;
@@ -38,21 +39,22 @@ export class HostedPromptClient {
 		this.channel.off("message", this.receive);
 		this.channel.off("disconnect", this.close);
 		this.finishHello?.();
-		for (const finish of this.pending.values()) finish("session is closing");
+		this.discards.clear();
+		for (const { finish } of this.pending.values()) finish(new Error("session is closing"));
 	};
 
-	submit(content: PromptContent, streamingBehavior?: "steer" | "followUp"): Promise<void> {
+	submit(content: PromptContent, streamingBehavior?: "steer" | "followUp", beforeDispatch?: () => void, onDiscard?: () => void): Promise<void> {
 		const message = typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
 		const images = typeof content === "string" ? undefined : content.filter(part => part.type === "image");
 		const id = ++this.nextId;
 		return new Promise((resolve, reject) => {
-			const finish = (error?: string) => {
+			const finish = (error?: Error) => {
 				this.pending.delete(id);
-				if (error) reject(new Error(error));
+				if (error) reject(error);
 				else resolve();
 			};
-			this.pending.set(id, finish);
-			this.send({ t: HOSTED_PROMPT, op: "submit", id, message, images, streamingBehavior }, () => finish("session is closing"));
+			this.pending.set(id, { finish, beforeDispatch, onDiscard });
+			this.send({ t: HOSTED_PROMPT, op: "submit", id, message, images, streamingBehavior, observeDisposition: !!onDiscard }, () => finish(new Error("session is closing")));
 		});
 	}
 
@@ -62,13 +64,27 @@ export class HostedPromptClient {
 		if (r.op === "ready") {
 			this.supported = true;
 			this.finishHello?.();
+		} else if (r.op === "disposition" && typeof r.id === "number") {
+			const discard = this.discards.get(r.id);
+			this.discards.delete(r.id);
+			if (r.error === "discarded") discard?.();
 		} else if (r.op === "reply" && typeof r.id === "number") {
-			const finish = this.pending.get(r.id);
-			if (!finish) return;
-			if (typeof r.error === "string") return finish(r.error);
+			const pending = this.pending.get(r.id);
+			if (!pending) return;
+			const { finish, beforeDispatch, onDiscard } = pending;
+			if (typeof r.error === "string") return finish(new Error(r.error));
+			try { beforeDispatch?.(); } catch (error) {
+				this.send({ t: HOSTED_PROMPT, op: "discard", id: r.id }, () => {});
+				return finish(error instanceof Error ? error : new Error(String(error)));
+			}
 			// Resolve admission in this turn so the panel reply can run before Pi reads the prompt.
 			// A slash handler can shut down the agent socket as soon as the prompt is dispatched.
-			this.send({ t: HOSTED_PROMPT, op: "dispatch", id: r.id }, () => finish("session is closing"));
+			const id = r.id;
+			if (onDiscard) this.discards.set(id, onDiscard);
+			this.send({ t: HOSTED_PROMPT, op: "dispatch", id }, () => {
+				this.discards.delete(id);
+				finish(new Error("session is closing"));
+			});
 			finish();
 		}
 	};
