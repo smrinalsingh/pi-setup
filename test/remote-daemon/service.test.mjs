@@ -225,7 +225,7 @@ test('status: absent/stopped/no manager/live daemon and stale versions; ignores 
 	writeFileSync(join(s.root, 'offline'), ''); assert.match(s.run(['status']), /user systemd unavailable; unit file installed/);
 	rmSync(join(s.root, 'offline')); s.run(['restart']);
 	statusWriter(s.dir, '0.5.0')('connected', [{ sessionId: 'test-session' }]);
-	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nClose when idle: after 10 min\nDaemon version: running 0.5.0, installed 0.21.0 — run pi-rc restart/);
+	assert.match(s.run(['status']), /Hub connection: connected[\s\S]+Hosted sessions: test-session\nClose when idle: after 10 min\nDaemon version: running 0.5.0, installed 0.21.1 — run pi-rc restart/);
 	const file = join(s.dir, STATUS_FILE); assert.equal(mode(file), 0o600);
 	writeFileSync(file, JSON.stringify({ ...runningStatus(s.dir), identity: 'old boot' }));
 	assert.doesNotMatch(s.run(['status']), /test-session|run pi-rc restart/);
@@ -257,7 +257,7 @@ test('bootstrap apply links the installed checkout (survives replacement), detec
 	chmodSync(target, 0o600); assert.match(setup('check').stdout, /not an executable regular file/); assert.notEqual(setup('apply').status, 0);
 	rmSync(target); mkdirSync(target); assert.match(setup('check').stdout, /not an executable regular file/);
 	rmSync(s.launcher); writeFileSync(s.launcher, 'not ours'); assert.notEqual(setup('apply').status, 0); assert.equal(text(s.launcher), 'not ours');
-	assert.equal(installedVersion(), '0.21.0');
+	assert.equal(installedVersion(), '0.21.1');
 });
 
 for (const leaf of ['config', 'unit']) test(`install rolls back a ${leaf} write failure without removing the obstacle; retry succeeds`, t => {

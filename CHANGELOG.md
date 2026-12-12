@@ -3,6 +3,10 @@
 Pi shows entries newer than the last-seen version after `pi update --extensions`.
 Bump `version` in package.json with every change you want announced.
 
+## [0.21.1] - 2026-12-12
+
+- gpt-6.3-astra takes the xhigh and max thinking levels. Pi's built-in catalog does not know this model yet, so it was limited to high.
+
 ## [0.21.0] - 2026-12-12
 
 Pi Remote (needs add-on 0.19.0):

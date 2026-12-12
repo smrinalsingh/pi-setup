@@ -282,6 +282,18 @@
         "max": "max"
       }
     },
+    "gpt-6.3-astra": {
+      "reasoning": true,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      }
+    },
     "olafangensan-glm-4.7-flash-heretic": {
       "name": "GLM 4.7 Flash Heretic (Venice)",
       "contextWindow": 200000,
